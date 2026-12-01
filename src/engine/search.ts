@@ -49,6 +49,11 @@ export interface Settings {
   /** 반드시 내 파티에 포함할 서번트(도감 번호). 딜러·서포터가 아니면 인연용 자리에 넣는다. */
   must?: number[];
   /**
+   * 인연 우선 서번트(도감 번호): 이 서번트들이 받는 인연이 가장 큰 구성을 먼저 찾는다(같으면 파티 합계가 큰 순).
+   * 반드시 내 파티에 들어가고, 남는 전열 자리와 조건부 예장 선택에서 우선한다.
+   */
+  focus?: number[];
+  /**
    * 이벤트 예장(인연 효과 없음): 내 딜러가 끼는 시작 NP + 공격 위력 UP(이벤트 특공) 예장.
    * np: 시작 NP(10000 = 100%), power: 공격 위력 UP(천분율), count: 가진 장수(주 딜러부터 끼운다), cost: 코스트.
    * 이 예장 없이 클리어되는 편성은 끼우지 않고, 안 되는 편성만 끼운 조건으로 다시 계산한다(인연 예장 칸과 코스트를 차지하므로).
@@ -71,12 +76,16 @@ export interface Member {
   sub?: boolean; swapOut?: boolean;
   /** 퀘스트가 지정한 서포트(NPC). friend와 함께 켜진다. */
   npc?: boolean;
+  /** 인연 우선 서번트 */
+  focus?: boolean;
   /** 이 서번트에게 끼우는 예장(인연 효과는 누가 껴도 같고, ATK가 높은 예장을 딜러에게 먼저 준다). 프렌드는 프렌드가 낀 예장. */
   ce?: { ce: BondCE; mlb: boolean };
 }
 export interface PartyResult {
   turns: number; front: Member[]; back: Member[]; ces: { ce: BondCE; mlb: boolean }[];
   friendCe: BondCE | null; total: number; cost: number; sim: SimResult;
+  /** 인연 우선 서번트들이 받는 인연의 합(우선 서번트를 골랐을 때만) */
+  focus?: number;
   /** 이 예장을 표시된 딜러에게 끼워야 클리어된다(예장 ATK가 필요한 편성) */
   atkCe?: { ce: BondCE; atk: number; dealer: string };
   /** 이벤트 예장을 표시된 딜러들에게 끼워야 클리어된다 */
@@ -154,6 +163,11 @@ function questRules(pool: PoolEntry[], all: Servant[], quest: QuestData, st: Set
   if (quest.must?.length) {
     const nos = quest.must.flatMap((id) => { const s = all.find((x) => x.id === id); return s ? [s.no] : []; });
     st = { ...st, must: [...new Set([...(st.must ?? []), ...nos])] };
+  }
+  // 인연 우선 서번트는 반드시 내 파티에 들어간다(편성 금지 서번트는 뺀다)
+  if (st.focus?.length) {
+    const focus = st.focus.filter((no) => !all.some((s) => s.no === no && ban?.includes(s.id)));
+    st = { ...st, focus, must: [...new Set([...(st.must ?? []), ...focus])] };
   }
   const npc = quest.npc;
   if (npc) {
@@ -514,7 +528,7 @@ export function finishSearch(parts: CorePart[], pool: PoolEntry[], all: Servant[
     if (ev) for (let n = 1; n <= 5; n++) all2.push(...optimizeBond(coresAtk.filter((c) => evCount(c) === n), pool, stock, quest, s2, eventCeStock(ev), n));
     // 인연이 같으면 턴이 적고, 조건(예장 ATK·마술예장·교체)이 덜 붙은 편성을 앞에 둔다
     const burden = (r: PartyResult) => Number(!!r.atkCe) + (r.eventCe?.dealers.length ?? 0) + Number(!!r.mc) + Number(r.back.some((m) => m.sub)) + (r.cs ? 3 : 0);
-    all2.sort((a, b) => b.total - a.total || a.turns - b.turns || burden(a) - burden(b) || a.cost - b.cost);
+    all2.sort((a, b) => (b.focus ?? 0) - (a.focus ?? 0) || b.total - a.total || a.turns - b.turns || burden(a) - burden(b) || a.cost - b.cost);
     // 멤버 구성이 완전히 같은 결과는 하나만
     const seen = new Set<string>();
     return all2.filter((r) => {
@@ -538,7 +552,7 @@ export function finishSearch(parts: CorePart[], pool: PoolEntry[], all: Servant[
     autoFriendCe = null;
     for (const c of byCond.values()) {
       const r = rank({ ...st, friendCe: { no: c.no, mlb: true } });
-      if (r[0] && (!results[0] || r[0].total > results[0].total)) { results = r; autoFriendCe = c.name; }
+      if (r[0] && (!results[0] || (r[0].focus ?? 0) > (results[0].focus ?? 0) || ((r[0].focus ?? 0) === (results[0].focus ?? 0) && r[0].total > results[0].total))) { results = r; autoFriendCe = c.name; }
     }
   }
   // 보여 줄 결과만, 없어도 클리어되는 스킬을 뺀다. 마술예장·령주 스킬이 하나도 남지 않으면 그 조건도 뗀다.
@@ -586,6 +600,8 @@ export const BOND15 = 250;
 export const PCT_CAP = 3000;
 // 5기 편성의 평균 전열 보너스(내 서번트 3기 전열 = 프렌드 포함 2기 전열 = 12%). 조건 없는 예장을 고를 때의 근사치.
 const AVG_FRONT = 1.12;
+/** 인연 우선 서번트의 가중치(다른 서번트 1기 = 1) */
+const FOCUS_WEIGHT = 1000;
 
 /** 인연 포인트 = 내림(내림(기본치 × (1 + 전열 보너스)) × (1 + % 합)) + 고정치. 찻주전자 배수는 이 값에 곱한다. */
 export function bondFor(base: number, front: number, pct: number, flat: number): number {
@@ -678,6 +694,9 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
   const mustIdx: number[] = [];
   for (const no of st.must ?? []) { const i = idx.get(no); if (i === undefined) return []; mustIdx.push(i); }
   const is15 = pool.map((p) => (p.bond15 ? 1 : 0));
+  // 인연 우선 서번트는 가중치를 크게 준다: 그 서번트의 인연이 먼저, 나머지 합계는 그다음 기준이 된다
+  const focusNos = new Set(st.focus ?? []);
+  const wt = pool.map((p) => p.weight * (focusNos.has(p.svt.no) ? FOCUS_WEIGHT : 1));
   // 슬롯을 쓰지 않고 더해지는 효과: 프렌드 예장 + 반드시 포함하는 예장
   const extraCondFor = (traits: number[]) => (fCe && fCe.cond.length ? friendPctFor(traits) : 0) + xCondFor(traits);
   const fCond = pool.map((p) => extraCondFor(p.svt.traits));
@@ -699,7 +718,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
   const bests = new Map<Core, Best>();
 
   // 전열 자리 우선순위: 인연을 받는 서번트 먼저, 그중 조건부 %가 높은 순
-  const frontKey = (i: number, condPct: number[]) => pool[i].weight * (10000 + condPct[i]);
+  const frontKey = (i: number, condPct: number[]) => wt[i] * (10000 + condPct[i]);
 
   // 조건부 예장 장수 벡터 열거
   const vec = new Array(condTypes.length).fill(0);
@@ -733,7 +752,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
       // a = Σ 가중치×전열배율, c = Σ 가중치×전열배율×조건부%
       let costM = cc, wM = 0, aM = 0, cM = 0, n15M = 0;
       for (const i of ownIdx) {
-        const w = pool[i].weight;
+        const w = wt[i];
         n15M += is15[i];
         const mul = core.bench.has(pool[i].svt.no) ? backMul : coreMul;
         costM += pool[i].svt.cost; wM += w; aM += w * mul; cM += w * mul * condPct[i];
@@ -748,7 +767,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
           let w = wM, a = aM, c = cM, n15 = n15M;
           order.forEach((i, k) => {
             n15 += is15[i];
-            const wi = pool[i].weight, mul = k < frontFree ? coreMul : backMul;
+            const wi = wt[i], mul = k < frontFree ? coreMul : backMul;
             w += wi; a += wi * mul; c += wi * mul * condPct[i];
           });
           const uPct = (u.node?.pct ?? 0) + fUniPct + BOND15 * n15, uFlat = (u.node?.flat ?? 0) + extraFlat;
@@ -800,7 +819,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
     const friendFront = b.core.friend ? !b.core.friendBench : !!npc?.front;
     const allFront = friendFront && !npc ? FRONT_FRIEND : 0;
     const mk = (p: PoolEntry, role: Member['role'], inFront: boolean): Member => ({
-      svt: p.svt, friend: false, role, counted: p.weight > 0,
+      svt: p.svt, friend: false, role, counted: p.weight > 0, focus: focusNos.has(p.svt.no) || undefined,
       bond: bondFor(base, allFront + (inFront ? FRONT_OWN : 0), pctFor(p.svt.traits), flat) * st.teapot,
     });
     const coreMembers = b.core.own.map((p): Member => {
@@ -819,7 +838,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
     if (idle && npc?.front) front.push(idle);
     const frontFree = Math.max(0, 3 - front.length);
     const fillers = b.fillers.map((i) => pool[i])
-      .sort((x, y) => y.weight * (10000 + pctFor(y.svt.traits)) - x.weight * (10000 + pctFor(x.svt.traits)))
+      .sort((x, y) => wt[idx.get(y.svt.no)!] * (10000 + pctFor(y.svt.traits)) - wt[idx.get(x.svt.no)!] * (10000 + pctFor(x.svt.traits)))
       .map((p, k) => mk(p, 'filler', k < frontFree));
     fillers.forEach((f, k) => (k < frontFree ? front : back).push(f));
     if (idle && !npc?.front) back.push(idle);
@@ -840,6 +859,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
     out.push({
       turns: b.core.sim.turns, front, back, ces: allCes, friendCe: fCe, sim: b.core.sim,
       total: own.reduce((s, m) => s + (m.counted ? m.bond : 0), 0),
+      focus: focusNos.size ? own.reduce((s, m) => s + (m.focus && m.counted ? m.bond : 0), 0) : undefined,
       cost: own.reduce((s, m) => s + m.svt.cost, 0) + allCes.reduce((s, c) => s + c.ce.cost, 0),
       eventCe: isEv ? { name: forced!.ce.name, dealers: evNos.map((no) => b.core.own.find((p) => p.svt.no === no)?.svt.name ?? `#${no}`) } : undefined,
       atkCe: forced && !isEv ? { ce: forced.ce, atk: forced.atk ?? forced.ce.atk, dealer: (b.core.own.find((p) => b.core.roles.get(p.svt.no) === 'dealer' && !p.svt.np?.dies) ?? b.core.own[0]).svt.name } : undefined,

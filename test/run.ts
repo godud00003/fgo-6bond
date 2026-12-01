@@ -48,7 +48,7 @@ if (process.env.SCORE) for (const b of j('boards.json') as { cls: string[]; sq: 
   for (const [k, n] of Object.values(b.sq)) v['baq'.indexOf(k) >= 0 ? 'baq'.indexOf(k) : 3] += n;
   for (const c of b.cls) fullScore[c] = v;
 }
-const st = { score: process.env.SCORE ? fullScore : undefined, friendScore: process.env.SCORE ? fullScore : undefined, commandSpell: !!process.env.CS, npPlan: !process.env.NOPLAN, prune: !process.env.NOPRUNE, friendCeAuto: process.env.FCE === 'auto', friendStartNp: Number(process.env.FNP || 0), reload: process.env.NORELOAD ? 0 : 3, eventCe: process.env.EV ? (([np, power, count]) => ({ np, power, count: count || 1, cost: 12 }))(process.env.EV.split(',').map(Number)) : null, must: (process.env.MUST || '').split(',').filter(Boolean).map(Number), allowDup: !process.env.NODUP, lv1, mc: mcs.find((m) => m.id === Number(process.env.MC)) ?? null, mcAuto: process.env.MC === 'auto' ? mcs : undefined, orderChange: !!process.env.OC, cardNp: Number(process.env.CARDNP || 0), maxTurns: Number(process.argv[4] || 3), costCap: 112, roll: 0.9, startNp: 2000, friendCe: null, topN: 5, teapot: 1 };
+const st = { score: process.env.SCORE ? fullScore : undefined, friendScore: process.env.SCORE ? fullScore : undefined, commandSpell: !!process.env.CS, npPlan: !process.env.NOPLAN, prune: !process.env.NOPRUNE, friendCeAuto: process.env.FCE === 'auto', friendStartNp: Number(process.env.FNP || 0), reload: process.env.NORELOAD ? 0 : 3, eventCe: process.env.EV ? (([np, power, count]) => ({ np, power, count: count || 1, cost: 12 }))(process.env.EV.split(',').map(Number)) : null, must: (process.env.MUST || '').split(',').filter(Boolean).map(Number), focus: (process.env.FOCUS || '').split(',').filter(Boolean).map(Number), allowDup: !process.env.NODUP, lv1, mc: mcs.find((m) => m.id === Number(process.env.MC)) ?? null, mcAuto: process.env.MC === 'auto' ? mcs : undefined, orderChange: !!process.env.OC, cardNp: Number(process.env.CARDNP || 0), maxTurns: Number(process.argv[4] || 3), costCap: 112, roll: 0.9, startNp: 2000, friendCe: null, topN: 5, teapot: 1 };
 const t0 = Date.now();
 // SHARDS=n 이면 탐색을 n몫으로 나눠 차례로 계산한 뒤 합친다(앱의 워커 분할과 같은 경로)
 const shards = Number(process.env.SHARDS || 0);
@@ -57,7 +57,7 @@ const out = shards
   : search(pool, servants, stock, quest, rel, st);
 console.log('sims', out.simulated, 'feasible cores', out.feasible, 'ms', Date.now() - t0, out.autoFriendCe !== undefined ? '| 프렌드 예장 자동: ' + out.autoFriendCe : '');
 for (const p of out.results) {
-  console.log(`\n총 ${p.total} / ${p.turns}턴 / 코스트 ${p.cost}`);
+  console.log(`\n총 ${p.total}${p.focus !== undefined ? ` (우선 ${p.focus})` : ''} /${p.turns}턴 / 코스트 ${p.cost}`);
   console.log('  전열:', p.front.map((m) => `${m.svt.name}${m.npc ? '(지정 서포트)' : m.friend ? '(프렌드)' : ''}[${m.role}${m.swapOut ? ',교체로 나감' : ''}] ${m.bond}`).join(' | '));
   console.log('  후열:', p.back.map((m) => (m.svt ? `${m.svt.name}${m.npc ? '(지정 서포트)' : m.friend ? '(프렌드)' : ''}${m.sub ? '[교체 투입]' : ''} ${m.bond}` : '(프렌드 자유)')).join(' | '));
   if (p.mc) console.log('  마술예장:', p.mc.name);

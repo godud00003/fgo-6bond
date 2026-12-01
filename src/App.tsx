@@ -17,6 +17,8 @@ interface Prefs {
   friendCe: string; np5: number; np4: number; np3: number; teapot: number; mc: number; cardNp: number; lv1: boolean; allowDup: boolean; must: number[]; oc: boolean; cs: boolean; npPlan: boolean; autoUpdate: boolean;
   /** 내 서번트를 스킬 레벨 10 / 어펜드 2·5 개방으로 가정하고 계산한다(육성하면 되는 편성 찾기) */
   maxSkill?: boolean; maxAppend?: boolean;
+  /** 인연 우선 서번트(도감 번호): 이 서번트가 받는 인연이 가장 큰 구성을 먼저 찾는다 */
+  focus?: number[];
   /** 클래스 스코어: 내 것(없음 / 전부 개방 / 가져온 데이터), 프렌드 것, 가져온 판별 수치 */
   score: 'none' | 'full' | 'own'; fScore: 'none' | 'full'; scoreOwn?: Record<number, number[]>;
 }
@@ -258,6 +260,8 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
       mc: data.mcs.find((m) => m.id === prefs.mc) ?? null, mcAuto: prefs.mc === -1 ? data.mcs : undefined, orderChange: prefs.oc, commandSpell: !!prefs.cs, npPlan: prefs.npPlan ?? true, cardNp: prefs.cardNp, lv1: prefs.lv1, allowDup: prefs.allowDup,
       // 퀘스트가 편성을 강제하는 서번트는 검색 쪽에서 더한다(막간의 이야기·강화 퀘스트라고 해서 그 서번트가 필수인 것은 아니다)
       must: prefs.must ?? [],
+      // 인연 우선 서번트: 인연 MAX로 표시한 서번트는 받을 인연이 없으므로 뺀다
+      focus: (prefs.focus ?? []).filter((no) => !(roster[no]?.owned && (roster[no].bondMax || roster[no].bond15))),
       // 이벤트 예장: 5성 예장(코스트 12)으로 본다
       eventCe: (prefs.evNp || prefs.evPower) ? { np: prefs.evNp ?? 0, power: prefs.evPower ?? 0, count: prefs.evCount ?? 1, cost: 12 } : null,
     };
@@ -452,6 +456,12 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
           servants={prefs.poolMode === 'owned' ? data.servants.filter((s) => roster[s.no]?.owned) : data.servants}
           all={data.servants} value={prefs.must ?? []} onChange={(v) => set('must', v)}
         />
+        <MustPicker
+          title="인연 우선 서번트" placeholder="이름으로 검색해 추가 — 이 서번트가 인연을 가장 많이 받는 파티를 찾습니다"
+          help="고른 서번트는 내 파티에 반드시 들어가고, 이 서번트가 받는 인연이 가장 큰 구성부터 보여 줍니다(같으면 파티 합계가 큰 순). 남는 전열 자리(+20%)와 조건부 인연 예장을 이 서번트에게 맞춥니다. 예장 효과는 대부분 파티 전원에게 같아서, 퀘스트에 따라 기본 결과와 차이가 작을 수 있습니다."
+          servants={(prefs.poolMode === 'owned' ? data.servants.filter((s) => roster[s.no]?.owned) : data.servants).filter((s) => !(roster[s.no]?.owned && (roster[s.no].bondMax || roster[s.no].bond15)))}
+          all={data.servants} value={prefs.focus ?? []} onChange={(v) => set('focus', v)} missing="인연 MAX이거나 풀에 없음"
+        />
         {prefs.poolMode === 'all' && (
           <div className="row muted small">
             미등록 서번트의 보구 레벨 가정: ★5
@@ -496,7 +506,9 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
 }
 
 /** 반드시 파티에 넣을 서번트를 고른다. 이름을 입력하면 후보가 뜨고, 고르면 칩으로 추가된다. */
-function MustPicker({ servants, all, value, onChange }: { servants: Servant[]; all: Servant[]; value: number[]; onChange: (v: number[]) => void }) {
+function MustPicker({ servants, all, value, onChange, title = '반드시 포함할 서번트', placeholder = '이름으로 검색해 추가 (예: 로우히)', help = '고른 서번트는 내 파티에 반드시 들어갑니다. 딜러나 서포터로 쓰이지 않으면 인연을 받는 자리에 넣습니다.', missing = '풀에 없음' }: {
+  servants: Servant[]; all: Servant[]; value: number[]; onChange: (v: number[]) => void; title?: string; placeholder?: string; help?: string; missing?: string;
+}) {
   const [text, setText] = useState('');
   const label = (s: Servant) => `${s.name} (★${s.rarity} ${CLASS_KO[s.cls] ?? s.cls} · No.${s.no})`;
   const q = text.trim();
@@ -505,17 +517,17 @@ function MustPicker({ servants, all, value, onChange }: { servants: Servant[]; a
   return (
     <div className="must">
       <div className="row">
-        <span className="small">반드시 포함할 서번트</span>
+        <span className="small">{title}</span>
         {value.map((no) => {
           const s = all.find((x) => x.no === no);
           return (
             <span key={no} className="ce need">
-              {s ? s.name : `No.${no}`}{s && !servants.includes(s) ? ' (풀에 없음)' : ''}
+              {s ? s.name : `No.${no}`}{s && !servants.includes(s) ? ` (${missing})` : ''}
               <button className="x" title="빼기" onClick={() => onChange(value.filter((v) => v !== no))}>×</button>
             </span>
           );
         })}
-        <input className="grow" placeholder={value.length >= 5 ? '최대 5기' : '이름으로 검색해 추가 (예: 로우히)'} value={text} disabled={value.length >= 5}
+        <input className="grow" placeholder={value.length >= 5 ? '최대 5기' : placeholder} value={text} disabled={value.length >= 5}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && hits.length) { e.preventDefault(); add(hits[0].no); } }} />
       </div>
@@ -524,7 +536,7 @@ function MustPicker({ servants, all, value, onChange }: { servants: Servant[]; a
           {hits.map((s) => <button key={s.no} onClick={() => add(s.no)}>{label(s)}</button>)}
         </div>
       )}
-      {value.length > 0 && <p className="muted small">고른 서번트는 내 파티에 반드시 들어갑니다. 딜러나 서포터로 쓰이지 않으면 인연을 받는 자리에 넣습니다.</p>}
+      {value.length > 0 && <p className="muted small">{help}</p>}
     </div>
   );
 }
@@ -566,7 +578,7 @@ function Result({ r, rank, base, raise }: { r: PartyResult; rank: number; base: 
     <div key={k} className={`slot ${m.friend ? 'friend' : ''}`}>
       <div className="pos">{pos}</div>
       {m.svt ? <Face src={m.svt.face} name={m.svt.name} /> : <span className="face ph">?</span>}
-      <div className="mname">{m.svt ? m.svt.name : '프렌드 (자유)'}</div>
+      <div className="mname">{m.focus && <b className="bond" title="인연 우선 서번트">★ </b>}{m.svt ? m.svt.name : '프렌드 (자유)'}</div>
       <div className="small muted">
         {m.npc ? `지정 서포트${m.role === 'dealer' ? ' (딜러)' : m.role === 'filler' ? ' (전투에 쓰지 않음)' : ''}` : m.friend ? (m.svt ? `프렌드 ${m.role === 'dealer' ? '(딜러)' : '서포트'}` : '아무 서번트나') : ROLE_KO[m.role]}
         {m.sub && <b className="sub"> · 교체 투입</b>}{m.swapOut && <b className="sub"> · 오더 체인지로 나감</b>}
@@ -586,7 +598,8 @@ function Result({ r, rank, base, raise }: { r: PartyResult; rank: number; base: 
     <article className="result">
       <div className="rhead" onClick={() => setOpen(!open)}>
         <span className="rank">#{rank}</span>
-        <span className="total">인연 합계 {r.total.toLocaleString()}</span>
+        {r.focus !== undefined && <span className="total">우선 서번트 +{r.focus.toLocaleString()}</span>}
+        <span className={r.focus !== undefined ? 'muted' : 'total'}>인연 합계 {r.total.toLocaleString()}</span>
         <span className="muted">기본치의 {(r.total / base).toFixed(2)}배 · {r.turns}턴 · 코스트 {r.cost}</span>
         <span className="toggle">{open ? '접기' : '자세히'}</span>
       </div>
