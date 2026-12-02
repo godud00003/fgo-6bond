@@ -48,6 +48,8 @@ export interface Settings {
   allowDup?: boolean;
   /** 반드시 내 파티에 포함할 서번트(도감 번호). 딜러·서포터가 아니면 인연용 자리에 넣는다. */
   must?: number[];
+  /** must 중 전열(스타팅 멤버)에서 시작해야 하는 서번트(도감 번호). 퀘스트의 편성 제한에서 채워진다. */
+  mustFront?: number[];
   /**
    * 인연 우선 서번트(도감 번호): 이 서번트들이 받는 인연이 가장 큰 구성을 먼저 찾는다(같으면 파티 합계가 큰 순).
    * 반드시 내 파티에 들어가고, 남는 전열 자리와 조건부 예장 선택에서 우선한다.
@@ -149,7 +151,7 @@ const pack = (c: Core): PackedCore => ({
 /**
  * 퀘스트의 편성 제한을 설정에 반영한다.
  * - 편성 금지 서번트는 풀과 필수 포함 목록에서 뺀다.
- * - 반드시 편성해야 하는 서번트는 필수 포함 목록에 더한다.
+ * - 스타팅 멤버로 지정된 서번트는 필수 포함 목록에 더하고, 전열에서 시작하게 한다.
  * - 지정 서포트(NPC)가 있으면 프렌드를 고를 수 없으므로 프렌드 예장·프렌드 시작 NP 설정을 끈다.
  */
 function questRules(pool: PoolEntry[], all: Servant[], quest: QuestData, st: Settings): { pool: PoolEntry[]; all: Servant[]; st: Settings } {
@@ -162,7 +164,7 @@ function questRules(pool: PoolEntry[], all: Servant[], quest: QuestData, st: Set
   // 퀘스트가 편성을 강제하는 서번트는 필수 포함 목록에 더한다
   if (quest.must?.length) {
     const nos = quest.must.flatMap((id) => { const s = all.find((x) => x.id === id); return s ? [s.no] : []; });
-    st = { ...st, must: [...new Set([...(st.must ?? []), ...nos])] };
+    st = { ...st, must: [...new Set([...(st.must ?? []), ...nos])], mustFront: nos };
   }
   // 인연 우선 서번트는 반드시 내 파티에 들어간다(편성 금지 서번트는 뺀다)
   if (st.focus?.length) {
@@ -580,7 +582,7 @@ export function finishSearch(parts: CorePart[], pool: PoolEntry[], all: Servant[
     const missing = (st.must ?? []).filter((no) => !byNo.has(no)).map((no) => allByNo.get(no)?.name ?? `#${no}`);
     note = missing.length
       ? `필수 포함 서번트가 서번트 풀에 없습니다: ${missing.join(', ')}. 보유 서번트만 쓰는 중이라면 "내 서번트"에 등록되어 있는지 확인하세요.`
-      : '클리어되는 조합은 있지만, 필수 포함 서번트를 모두 넣으면 자리(내 서번트 5기)나 코스트가 모자랍니다.';
+      : `클리어되는 조합은 있지만, 필수 포함 서번트를 모두 넣으면 자리(내 서번트 5기${st.mustFront?.length ? ', 전열 3자리' : ''})나 코스트가 모자랍니다.`;
   }
   if (noOc) note = [note, '오더 체인지를 켰지만 고른 마술예장에 오더 체인지가 없어 쓰지 않았습니다. 마술예장을 자동 선택으로 두거나 전투복·결전용 제복을 고르세요.'].filter(Boolean).join(' ');
   const fail = bestFail as CorePart['bestFail'];
@@ -693,6 +695,8 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
   // 필수 포함 서번트: 풀에 없는 서번트가 하나라도 있으면 만족하는 편성이 없다
   const mustIdx: number[] = [];
   for (const no of st.must ?? []) { const i = idx.get(no); if (i === undefined) return []; mustIdx.push(i); }
+  // 그중 전열(스타팅 멤버)에서 시작해야 하는 서번트
+  const mustFront = new Set((st.mustFront ?? []).map((no) => idx.get(no)!));
   const is15 = pool.map((p) => (p.bond15 ? 1 : 0));
   // 인연 우선 서번트는 가중치를 크게 준다: 그 서번트의 인연이 먼저, 나머지 합계는 그다음 기준이 된다
   const focusNos = new Set(st.focus ?? []);
@@ -718,7 +722,8 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
   const bests = new Map<Core, Best>();
 
   // 전열 자리 우선순위: 인연을 받는 서번트 먼저, 그중 조건부 %가 높은 순
-  const frontKey = (i: number, condPct: number[]) => wt[i] * (10000 + condPct[i]);
+  // 스타팅 멤버로 지정된 서번트는 무엇보다 먼저 전열에 선다
+  const frontKey = (i: number, condPct: number[]) => (mustFront.has(i) ? 1e15 : 0) + wt[i] * (10000 + condPct[i]);
 
   // 조건부 예장 장수 벡터 열거
   const vec = new Array(condTypes.length).fill(0);
@@ -748,6 +753,8 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
       const friendFront = core.friend ? !core.friendBench : !!npc?.front;
       const allFront = friendFront && !npc ? FRONT_FRIEND : 0;
       const frontFree = Math.max(0, 3 - (friendFront ? 1 : 0) - (ownIdx.length - core.bench.size));
+      // 스타팅 멤버 강제: 후열에서 시작하는 편성이거나 남는 전열 자리가 모자라면 쓸 수 없다
+      if (mustFront.size && (ownIdx.some((i) => mustFront.has(i) && core.bench.has(pool[i].svt.no)) || pre.filter((i) => mustFront.has(i)).length > frontFree)) continue;
       const coreMul = (1000 + FRONT_OWN + allFront) / 1000, backMul = (1000 + allFront) / 1000;
       // a = Σ 가중치×전열배율, c = Σ 가중치×전열배율×조건부%
       let costM = cc, wM = 0, aM = 0, cM = 0, n15M = 0;
@@ -838,7 +845,8 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
     if (idle && npc?.front) front.push(idle);
     const frontFree = Math.max(0, 3 - front.length);
     const fillers = b.fillers.map((i) => pool[i])
-      .sort((x, y) => wt[idx.get(y.svt.no)!] * (10000 + pctFor(y.svt.traits)) - wt[idx.get(x.svt.no)!] * (10000 + pctFor(x.svt.traits)))
+      .sort((x, y) => Number(mustFront.has(idx.get(y.svt.no)!)) - Number(mustFront.has(idx.get(x.svt.no)!))
+        || wt[idx.get(y.svt.no)!] * (10000 + pctFor(y.svt.traits)) - wt[idx.get(x.svt.no)!] * (10000 + pctFor(x.svt.traits)))
       .map((p, k) => mk(p, 'filler', k < frontFree));
     fillers.forEach((f, k) => (k < frontFree ? front : back).push(f));
     if (idle && !npc?.front) back.push(idle);
