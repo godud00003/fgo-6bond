@@ -172,6 +172,13 @@ function buildPool(data: Data, roster: Roster, prefs: Prefs): PoolEntry[] {
   return out;
 }
 
+/** waves[i]의 실제 웨이브 번호: 버티기 웨이브는 waves에서 빠져 있어, 그 뒤의 웨이브는 번호가 밀린다 */
+function waveNo(q: QuestData, i: number): number {
+  let n = i + 1;
+  for (const sv of (q.survive ?? []).slice().sort((a, b) => a.wave - b.wave)) if (sv.wave <= n) n++;
+  return n;
+}
+
 /** 권장 턴 수: 웨이브마다 처음 나온 적과 대기 중인 적을 차례로 정리하는 턴 수와 브레이크 게이지 줄 수 중 큰 쪽 */
 function suggestTurns(q: QuestData): number {
   return q.waves.reduce((n, w, i) => {
@@ -310,7 +317,7 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
             {quest.warnings.map((w) => <p key={w} className="warn">{w}</p>)}
             {quest.waves.map((wave, i) => (
               <div key={i} className="wave">
-                <span className="tag">{i + 1}웨이브</span>
+                <span className="tag">{waveNo(quest, i)}웨이브</span>
                 {wave.map((e, k) => (
                   <span key={k} className={`enemy cls-${e.cls}`} title={e.deckId > (quest.waveSize?.[i] ?? 3) ? '먼저 나온 적이 쓰러진 다음 턴에 등장' : undefined}>
                     <b>{e.deckId > (quest.waveSize?.[i] ?? 3) ? '대기: ' : ''}{e.name}</b> {CLASS_KO[e.cls] ?? e.cls}·{ATTR_KO[e.attr] ?? e.attr}
@@ -325,6 +332,17 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
                       <span className="hp">{e.bars.map((h) => h.toLocaleString()).join(' / ')}</span>
                     </span>
                   ))}
+              </div>
+            ))}
+            {quest.survive?.map((sv) => (
+              <div key={`s${sv.wave}`} className="wave">
+                <span className="tag">{sv.wave}웨이브 · {sv.turns}턴 버티기</span>
+                {sv.enemies.map((e, k) => (
+                  <span key={k} className={`enemy cls-${e.cls}`} title="쓰러뜨리지 않아도 정해진 턴이 지나면 끝나는 적(클리어 판정 제외)">
+                    <b>{e.name}</b> {CLASS_KO[e.cls] ?? e.cls}·{ATTR_KO[e.attr] ?? e.attr}
+                    <span className="hp">{e.bars.map((h) => h.toLocaleString()).join(' / ')}</span>
+                  </span>
+                ))}
               </div>
             ))}
           </div>
@@ -470,7 +488,7 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
           </div>
         )}
         <div className="row">
-          <button className="primary" disabled={!quest || !quest.waves.length || progress !== null} onClick={run}>최적 파티 찾기</button>
+          <button className="primary" disabled={!quest || (!quest.waves.length && !quest.survive) || progress !== null} onClick={run}>최적 파티 찾기</button>
           {progress !== null && <progress value={progress} max={1} />}
         </div>
         {err && <p className="error">{err}</p>}
@@ -479,7 +497,7 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
       {output && quest && (
         <section className="card">
           <h2>3. 추천 파티</h2>
-          <p className="muted small">전투 조합 {output.simulated.toLocaleString()}개를 계산했고, 그중 {prefs.maxTurns}턴 안에 클리어되는 조합은 {output.feasible.toLocaleString()}개입니다.
+          <p className="muted small">{quest.waves.length ? <>전투 조합 {output.simulated.toLocaleString()}개를 계산했고, 그중 {prefs.maxTurns}턴 안에 클리어되는 조합은 {output.feasible.toLocaleString()}개입니다.</> : '쓰러뜨려야 하는 적이 없는 전투라 전투 계산 없이 인연 포인트가 가장 큰 구성을 골랐습니다.'}
             {output.autoFriendCe !== undefined && (output.autoFriendCe ? ` 프렌드 예장 자동 선택: "${output.autoFriendCe}"(최대해방)을 낀 프렌드를 빌릴 때 인연이 가장 큽니다.` : ' 프렌드 예장 자동 선택: 도움이 되는 인연 예장이 없었습니다.')}
             {output.autoMc !== undefined && (output.autoMc ? ` 마술예장 자동 선택: 예장 없이 안 되는 편성에는 "${output.autoMc}"을(를) 썼습니다.` : ' 마술예장 자동 선택: 도움이 되는 예장이 없었습니다.')}</p>
           {output.note && <div className="warn"><p>{output.note}</p></div>}
@@ -498,7 +516,7 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
               {output.bestFail && <p>가장 근접한 조합: {output.bestFail.names.join(' + ')} — 적 {output.bestFail.sim.total}기 중 {output.bestFail.sim.killed}기 처치{output.bestFail.sim.bars > output.bestFail.sim.total ? `, HP 게이지 ${output.bestFail.sim.bars}줄 중 ${output.bestFail.sim.broken}줄 파괴` : ''}</p>}
             </div>
           )}
-          {output.results.map((r, i) => <Result key={i} r={r} rank={i + 1} base={quest.bond} raise={raiseList(r, roster, prefs)} />)}
+          {output.results.map((r, i) => <Result key={i} r={r} rank={i + 1} base={quest.bond} wait={(quest.survive ?? []).reduce((n, sv) => n + sv.turns, 0)} raise={raiseList(r, roster, prefs)} />)}
         </section>
       )}
     </main>
@@ -571,7 +589,7 @@ function raiseList(r: PartyResult, roster: Roster, prefs: Prefs): { name: string
   return out;
 }
 
-function Result({ r, rank, base, raise }: { r: PartyResult; rank: number; base: number; raise: { name: string; todo: string[] }[] }) {
+function Result({ r, rank, base, wait, raise }: { r: PartyResult; rank: number; base: number; wait: number; raise: { name: string; todo: string[] }[] }) {
   const [open, setOpen] = useState(rank === 1);
   // 게임의 편성 화면처럼 한 칸에 서번트와 그 서번트가 끼는 예장을 함께 보여 준다
   const member = (m: PartyResult['front'][0], k: number, pos: number) => (
@@ -600,7 +618,7 @@ function Result({ r, rank, base, raise }: { r: PartyResult; rank: number; base: 
         <span className="rank">#{rank}</span>
         {r.focus !== undefined && <span className="total">우선 서번트 +{r.focus.toLocaleString()}</span>}
         <span className={r.focus !== undefined ? 'muted' : 'total'}>인연 합계 {r.total.toLocaleString()}</span>
-        <span className="muted">기본치의 {(r.total / base).toFixed(2)}배 · {r.turns}턴 · 코스트 {r.cost}</span>
+        <span className="muted">기본치의 {(r.total / base).toFixed(2)}배 · {wait && !r.turns ? `버티기 ${wait}턴` : `${r.turns}턴${wait ? ` + 버티기 ${wait}턴` : ''}`} · 코스트 {r.cost}</span>
         <span className="toggle">{open ? '접기' : '자세히'}</span>
       </div>
       <div className="formation">

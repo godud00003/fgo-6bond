@@ -172,8 +172,113 @@ export async function localizeNpc(q: QuestData): Promise<QuestData> {
   return { ...q, npc: { ...q.npc, svt, jp: undefined } };
 }
 
-/** Atlas Academy 응답(일본 서버 전투 데이터)을 시뮬레이터 입력으로 변환한다. */
-export function toQuestData(raw: any, names: Record<string, string>, title?: string, servants?: Servant[]): QuestData {
+/** 퀘스트가 쓰는 AI 스크립트: 필드 AI(웨이브에 걸린 기믹)와 적 개별 AI. AI id → Atlas Academy의 /nice/JP/ai 응답 */
+export interface QuestAis { field: Record<number, any>; svt: Record<number, any> }
+
+/** 퀘스트의 웨이브·적이 쓰는 AI를 받는다. 기믹 스킬 이름은 한국 서버 것으로 바꾼다. 받지 못한 것은 빠진다. */
+export async function fetchAis(raw: any): Promise<QuestAis> {
+  const stages: any[] = raw.stages || [];
+  const fieldIds = [...new Set<number>(stages.flatMap((st) => (st.fieldAis || []).map((a: any) => a.id)))];
+  const svtIds = [...new Set<number>(stages.flatMap((st) => (st.enemies || []).filter((e: any) => e.deck === 'enemy' || e.deck === 'shift').map((e: any) => e.ai?.aiId)))].filter(Boolean);
+  const out: QuestAis = { field: {}, svt: {} };
+  const get = async (url: string) => { try { const r = await fetch(url); return r.ok ? await r.json() : undefined; } catch { return undefined; } };
+  await Promise.all([
+    ...fieldIds.map(async (id) => { const d = await get(`${API}/nice/JP/ai/field/${id}`); if (d) out.field[id] = d; }),
+    ...svtIds.map(async (id) => { const d = await get(`${API}/nice/JP/ai/svt/${id}`); if (d) out.svt[id] = d; }),
+  ]);
+  const skills = new Map<number, any[]>();
+  for (const d of Object.values(out.field)) for (const a of d.mainAis || []) {
+    const sk = a.aiAct?.skill;
+    if (sk?.name) skills.set(sk.id, [...(skills.get(sk.id) || []), sk]);
+  }
+  await Promise.all([...skills].map(async ([id, list]) => { const kr = await get(`${API}/nice/KR/skill/${id}`); if (kr?.name) for (const sk of list) sk.name = kr.name; }));
+  return out;
+}
+
+const AI_TIMING: Record<string, string> = { waveStart: '웨이브 시작 시', turnStart: '턴 시작 시', turnEnemyStart: '적 행동 시작 시', turnEnemyEnd: '적 행동 종료 시', turnPlayerEnd: '아군 행동 종료 시' };
+// 턴 수만으로 참·거짓이 정해지는 조건(Higher는 "이상")
+const AI_TURN_COND = new Set(['turn', 'turnHigher', 'fieldturn', 'fieldturnHigher', 'charactorTurn', 'charactorTurnHigher']);
+// 발동 시점: 그 턴의 아군 행동 전 / 후. 여기에 없는 시점(사망 시, 차지 MAX 시 등)은 언제 일어날지 알 수 없다.
+const AI_BEFORE = new Set(['waveStart', 'turnStart', 'turnPlayerStart', 'reactionTurnstart', 'reactionWavestart']);
+const AI_AFTER = new Set(['turnPlayerEnd', 'turnEnemyStart', 'turnEnemyEnd', 'anytime', 'afterTurnPlayerEnd', 'reactionEnemyturnStart', 'reactionEnemyTurnStartPriority', 'reactionEnemyturnEnd']);
+const AI_END = new Set(['battleEnd', 'battleEndNotRelatedSurvivalStatus', 'allBattleEnd']);
+
+interface AiScan {
+  /** 전투가 반드시 끝나는 시점: 아군이 행동할 수 있는 턴 수(0 = 시작하자마자). 조건이 턴 수뿐일 때만 들어 있다. */
+  end?: number;
+  /** 적이 스스로 쓰러지는 시점(같은 뜻의 턴 수). 전투가 아니라 그 적만 사라진다. */
+  kill?: number;
+  /** 대상이 적 한 마리뿐인 kill */
+  killOne?: boolean;
+  /** 이 턴 수 안에 끝내지 못하면 패배 */
+  lose?: number;
+  /** 턴 수가 아닌 조건(HP, 특성, 사망 등)으로 전투가 끝나거나 패배하는 경우가 있다 */
+  maybe?: boolean;
+  /** 그 밖에 이름이 붙은 기믹 */
+  others: string[];
+}
+
+/**
+ * AI 스크립트 하나를 읽어 "턴 수만으로 정해지는" 전투 종료를 찾는다.
+ * AI는 여러 묶음으로 되어 있고 changeThinking으로 다른 묶음으로 넘어간다. 조건 없이, 또는 턴 조건만으로 넘어가는 길만 따라간다.
+ */
+function scanAi(d: any, kind: 'field' | 'svt'): AiScan {
+  const res: AiScan = { others: [] };
+  if (!d) return res;
+  const groups = new Map<number, any[]>();
+  for (const a of [...(d.mainAis || []), ...(d.relatedAis || [])]) groups.set(a.id, [...(groups.get(a.id) || []), a]);
+  const mainId = d.mainAis?.[0]?.id;
+  const isEnd = (a: any) => AI_END.has(a.aiAct?.type);
+  const killFn = (a: any) => (a.aiAct?.skill?.functions || []).find((f: any) => /instantDeath/i.test(f.funcType)
+    && (kind === 'field' ? String(f.funcTargetType).startsWith('enemy') : f.funcTargetType === 'self'));
+  const seen = new Map<number, number>();
+  const queue: [number, number][] = mainId === undefined ? [] : [[mainId, 1]];
+  const min = (a: number | undefined, b: number) => (a === undefined ? b : Math.min(a, b));
+  while (queue.length) {
+    const [id, t0] = queue.shift()!;
+    if ((seen.get(id) ?? Infinity) <= t0) continue;
+    seen.set(id, t0);
+    for (const a of groups.get(id) || []) {
+      const type = a.aiAct?.type;
+      const when: string = kind === 'field' ? a.timingDescription : a.actNum;
+      const exact = a.cond === 'turn' || a.cond === 'fieldturn' || a.cond === 'charactorTurn';
+      const n: number | undefined = a.cond === 'none' ? t0
+        : AI_TURN_COND.has(a.cond) && !a.condNegative && a.vals?.[0] >= (exact ? t0 : 0) ? Math.max(t0, a.vals[0]) : undefined;
+      const turns = n === undefined ? undefined : AI_BEFORE.has(when) ? n - 1 : AI_AFTER.has(when) ? n : undefined;
+      if (type === 'changeThinking') { if (n !== undefined && a.avals?.[0]) queue.push([a.avals[0], n]); continue; }
+      const kill = killFn(a);
+      if (isEnd(a)) { if (turns !== undefined) res.end = min(res.end, turns); else res.maybe = true; continue; }
+      if (type === 'loseEnd') { if (turns !== undefined) res.lose = min(res.lose, turns); else res.maybe = true; continue; }
+      if (kill) {
+        if (turns !== undefined) { res.kill = min(res.kill, turns); res.killOne = kill.funcTargetType === 'enemy'; } else res.maybe = true;
+        continue;
+      }
+      const sk = a.aiAct?.skill;
+      if (kind === 'field' && id === mainId && sk?.name) {
+        const turn = a.cond === 'turn' && !a.condNegative ? `${a.vals?.[0]}턴째` : '';
+        res.others.push(`${[turn, AI_TIMING[when] ?? ''].filter(Boolean).join(' ')} '${sk.name}'`.trim());
+      }
+    }
+  }
+  // 조건이 맞아야 넘어가는 묶음에 든 전투 종료
+  for (const [id, list] of groups) if (!seen.has(id) && list.some((a) => isEnd(a) || a.aiAct?.type === 'loseEnd' || killFn(a))) res.maybe = true;
+  res.others = [...new Set(res.others)];
+  return res;
+}
+
+/** 적의 패시브에 든 근성: 횟수(-1 = 무제한). 없으면 undefined */
+function gutsOf(e: any): number | undefined {
+  for (const p of [...(e.classPassive?.classPassive || []), ...(e.classPassive?.addPassive || [])]) {
+    for (const fn of p.functions || []) {
+      if (!(fn.buffs || []).some((b: any) => b.type === 'guts' || b.type === 'gutsRatio')) continue;
+      return fn.svals?.[0]?.Count ?? -1;
+    }
+  }
+  return undefined;
+}
+
+/** Atlas Academy 응답(일본 서버 전투 데이터)을 시뮬레이터 입력으로 변환한다. ais는 fetchAis로 받은 AI 스크립트(없으면 기믹을 읽지 않는다). */
+export function toQuestData(raw: any, names: Record<string, string>, title?: string, servants?: Servant[], ais?: QuestAis): QuestData {
   const warnings: string[] = [];
   // ---- 편성 제한: 지정 서포트(NPC), 서포트 자리 고정, 편성 금지 서번트
   const restr: { type: string; rangeType: string; targetVals: number[] }[] = (raw.restrictions || []).map((r: any) => r.restriction);
@@ -218,12 +323,20 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
   const waveCalls: EnemyDef[][] = [];
   const waveSize: number[] = [];
   const waveNoEntry: number[][] = [];
+  const survive: NonNullable<QuestData['survive']> = [];
   for (const st of raw.stages || []) {
+    const cutNote: string[] = [];
     const byNpc = new Map<number, any>();
     for (const e of st.enemies) byNpc.set(e.npcId, e);
     const toDef = (e: any): EnemyDef => {
       const bars = [e.hp];
-      for (const id of e.enemyScript?.shift || []) { const n = byNpc.get(id); if (n) bars.push(n.hp); }
+      for (const id of e.enemyScript?.shift || []) {
+        const n = byNpc.get(id);
+        if (!n) continue;
+        // 다음 게이지의 AI가 조건 없이 전투를 끝내면, 앞 게이지를 깎는 순간(브레이크) 전투가 끝난다
+        if ((scanAi(ais?.svt[n.ai?.aiId], 'svt').end ?? 9) <= 1) { cutNote.push(`${names[e.svt.id] || e.name}의 게이지를 ${bars.length}줄 깎으면 전투가 끝나는 기믹이 있어 남은 게이지는 깎지 않아도 됩니다(같은 웨이브의 다른 적과 뒤 웨이브도 쓰러뜨릴 필요가 없지만, 계산은 쓰러뜨리는 것으로 합니다)`); break; }
+        bars.push(n.hp);
+      }
       // 적의 패시브: 특성 부여는 특성 목록에 합치고, 받는 대미지에 영향을 주는 버프는 따로 옮긴다
       const traits: number[] = (e.traits || []).map((t: any) => t.id);
       const passive: NonNullable<EnemyDef['passive']> = [];
@@ -258,6 +371,35 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
       wave.push(def);
     }
     const stageCall = callDefs(st.call);
+    // ---- 기믹: AI 스크립트(전투 종료·필드 기믹)와 근성
+    const hasCall = stageCall.length > 0 || wave.some((e) => e.call);
+    const fieldScans = (st.fieldAis || []).map((r: any) => scanAi(ais?.field[r.id], 'field'));
+    const front = st.enemies.filter((e: any) => e.deck === 'enemy');
+    const svtScans: AiScan[] = front.map((e: any) => scanAi(ais?.svt[e.ai?.aiId], 'svt'));
+    const least = (l: (number | undefined)[]) => { const v = l.filter((x): x is number => x !== undefined); return v.length ? Math.min(...v) : undefined; };
+    // 적 개별 AI의 종료는 그 적이 살아 있어야 일어나므로, 웨이브의 적 전원이 가지고 있을 때만 확정으로 본다
+    const all = (pick: (s: AiScan) => number | undefined) => (svtScans.length && svtScans.every((s) => pick(s) !== undefined) && !hasCall ? Math.max(...svtScans.map((s) => pick(s)!)) : undefined);
+    const endTurn = least([...fieldScans.map((s: AiScan) => s.end), all((s) => s.end)]);
+    const killTurn = least([...fieldScans.map((s: AiScan) => (s.killOne && (hasCall || wave.length !== 1) ? undefined : s.kill)), all((s) => s.kill)]);
+    const loseTurn = least([...fieldScans, ...svtScans].map((s: AiScan) => s.lose));
+    const others = [...new Set<string>(fieldScans.flatMap((s: AiScan) => s.others))];
+    const guts = front.filter((e: any) => gutsOf(e) !== undefined)
+      .map((e: any) => `${names[e.svt.id] || e.name}(${gutsOf(e)! < 0 ? '횟수 제한 없음' : gutsOf(e) + '회'})`);
+    if (others.length) warnings.push(`${st.wave}웨이브에는 계산에 반영하지 못한 필드 기믹이 있습니다: ${others.join(', ')}. 아군이 받는 피해나 상태가 달라질 수 있습니다.`);
+    if (loseTurn !== undefined) warnings.push(`${st.wave}웨이브는 ${loseTurn}턴 안에 끝내지 못하면 패배합니다. 턴 제한을 그 이하로 두세요.`);
+    if ([...fieldScans, ...svtScans].some((s: AiScan) => s.maybe) || cutNote.length) {
+      warnings.push(`${st.wave}웨이브에는 ${[...cutNote, [...fieldScans, ...svtScans].some((s: AiScan) => s.maybe) ? '턴 수가 아닌 조건(적의 HP, 특정 상태, 아군의 퇴장 등)에 따라 전투가 중간에 끝나는 기믹이 있어 실제 진행이 계산과 다를 수 있습니다' : ''].filter(Boolean).join(' 또한 ')}.`);
+    }
+    const wait = least([endTurn, killTurn]);
+    if (wait !== undefined && wave.length) {
+      const whole = endTurn !== undefined && endTurn <= wait;
+      const rest = whole ? (raw.stages || []).filter((x: any) => x.wave > st.wave).length : 0;
+      survive.push({ wave: st.wave, turns: wait, enemies: wave });
+      warnings.push(`${st.wave}웨이브는 버티기 전투입니다: ${wait > 0 ? `${wait}턴째${whole ? '까지 버티면 전투가 끝납니다' : ' 적 행동이 끝나면 적이 스스로 쓰러져 웨이브가 끝납니다'}` : '시작하자마자 전투가 끝납니다'}${guts.length ? `(${guts.join(', ')}은(는) 근성이 있어 그 전에 쓰러뜨리기 어렵습니다)` : ''}. 이 웨이브는 클리어 판정에서 빼고 ${wait}턴으로 셉니다. 그 전에 적을 모두 쓰러뜨려도 끝나지만 그 경우는 계산하지 않고, 그동안 아군이 전멸하지 않는지도 계산하지 않습니다.${rest ? ` 전투가 여기서 끝나므로 뒤의 ${rest}개 웨이브는 진행하지 않습니다.` : ''}`);
+      if (whole) break;
+      continue;
+    }
+    if (guts.length) warnings.push(`${st.wave}웨이브의 ${guts.join(', ')}은(는) 근성을 가지고 있습니다. 근성은 계산에 반영하지 않아, 실제로는 되살아난 적을 다시 쓰러뜨려야 합니다.`);
     if (stageCall.length || wave.some((e) => e.call)) {
       warnings.push(`${st.wave}웨이브의 적은 빈자리가 생기면 증원을 계속 소환합니다. 소환하는 적까지 같은 턴에 쓰러뜨려야 웨이브가 끝납니다.`);
     }
@@ -272,7 +414,7 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
       }
     }
   }
-  if (!waves.length) warnings.push('이 전투는 Atlas Academy에 적 데이터가 없습니다.');
+  if (!waves.length) warnings.push(survive.length ? '이 전투에는 쓰러뜨려야 하는 적이 없습니다. 어떤 파티든 클리어되는 것으로 보고 인연 포인트만 최대화합니다(전투 계산과 관련된 조건은 쓰이지 않습니다).' : '이 전투는 Atlas Academy에 적 데이터가 없습니다.');
   if (/랜덤|ランダム/.test(`${title ?? ''}${raw.name ?? ''}`)) {
     warnings.push('이 퀘스트는 적 클래스가 판마다 바뀝니다. 아래는 데이터에 기록된 한 가지 구성이라, 실제 판과 상성이 다를 수 있습니다.');
   }
@@ -282,6 +424,7 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
     waveCalls: waveCalls.some((c) => c.length) ? waveCalls : undefined,
     waveSize: waveSize.some((n) => n !== 3) ? waveSize : undefined,
     waveNoEntry: waveNoEntry.some((l) => l.length) ? waveNoEntry : undefined,
+    survive: survive.length ? survive : undefined,
     npc, ban: ban.length ? ban : undefined, must: must.length ? must : undefined,
   };
 }
@@ -289,5 +432,6 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
 export async function fetchQuest(id: number, phase: number, names: Record<string, string>, title?: string, servants?: Servant[]): Promise<QuestData> {
   const res = await fetch(`${API}/nice/JP/quest/${id}/${phase}`);
   if (!res.ok) throw new Error(`퀘스트 데이터를 받지 못했습니다 (HTTP ${res.status})`);
-  return localizeNpc(toQuestData(await res.json(), names, title, servants));
+  const raw = await res.json();
+  return localizeNpc(toQuestData(raw, names, title, servants, await fetchAis(raw)));
 }

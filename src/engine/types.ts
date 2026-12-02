@@ -130,6 +130,11 @@ export interface QuestData {
   waveSize?: number[];
   /** 웨이브별 진입 금지 자리(1부터). 처음부터 비워 두는 자리로, 대기 중인 적도 이 자리로는 들어오지 않는다 */
   waveNoEntry?: number[][];
+  /**
+   * 격파가 아니라 정해진 턴을 버티면 끝나는 웨이브(그 턴의 적 행동이 끝나면 적이 스스로 쓰러진다).
+   * 클리어 판정 대상이 아니라서 waves에는 들어 있지 않다. wave는 실제 웨이브 번호(1부터).
+   */
+  survive?: { wave: number; turns: number; enemies: EnemyDef[] }[];
   /** 지정 서포트(NPC). 있으면 프렌드를 고를 수 없다. */
   npc?: NpcSupport;
   /** 내 파티에 넣을 수 없는 서번트(서번트 id) */

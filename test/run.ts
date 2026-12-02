@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { localizeNpc, resolveQuest, toQuestData } from '../src/engine/quest.ts';
+import { fetchAis, localizeNpc, resolveQuest, toQuestData } from '../src/engine/quest.ts';
 import { search, findCores, finishSearch, type PoolEntry, type CEStock } from '../src/engine/search.ts';
 import { simulate } from '../src/engine/sim.ts';
 import type { ActorCfg, BondCE, MysticCode, Rel, Servant, War } from '../src/engine/types.ts';
@@ -21,9 +21,10 @@ if (!fs.existsSync(cache)) {
   execFileSync('curl', ['-sS', '-m', '60', '-o', fileURLToPath(cache), `https://api.atlasacademy.io/nice/JP/quest/${c.quest.id}/${c.phase}`]);
 }
 const raw = JSON.parse(fs.readFileSync(cache, 'utf8'));
-const quest = await localizeNpc(toQuestData(raw, names, c.label, servants));
+const quest = await localizeNpc(toQuestData(raw, names, c.label, servants, await fetchAis(raw)));
 if (quest.npc) console.log('npc', quest.npc.svt.name, 'Lv', quest.npc.lv, 'ATK', quest.npc.atk, 'NP', quest.npc.npLv, quest.npc.svt.np?.name, '| skills', quest.npc.svt.skills.map((k, i) => `${k.name} Lv${quest.npc!.skillLvs[i]}`).join(', '), quest.npc.front ? '| 전열 고정' : '');
 console.log('bond', quest.bond, quest.warnings);
+for (const sv of quest.survive ?? []) console.log(' survive wave', sv.wave, sv.turns, '턴', sv.enemies.map((e) => e.name).join(' '));
 quest.waves.forEach((w, i) => console.log(' wave', i + 1, w.map((e) => `${e.name}(${e.cls},${e.bars.join('/')})`).join(' ')));
 
 const npDefault = (s: Servant) => (s.rarity >= 5 ? 1 : s.rarity === 4 ? 2 : 5);

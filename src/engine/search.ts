@@ -201,6 +201,16 @@ export function findCores(
 ): CorePart {
   ({ pool, all, st } = questRules(pool, all, quest, st));
   const npc = quest.npc;
+  // 쓰러뜨려야 하는 적이 없는 전투(버티기만 있는 전투): 어떤 파티든 클리어로 보고, 조건 없는 빈 편성 하나만 넘겨 인연만 최적화한다.
+  // 지정 서포트는 그래도 데려가야 한다.
+  if (!quest.waves.length) {
+    const free: Core = {
+      own: [], friend: npc ? npc.svt : null, friendRole: npc ? 'support' : undefined, roles: new Map(),
+      sim: { cleared: true, turns: 0, killed: 0, total: 0, log: [], broken: 0, bars: 0 },
+      mc: null, bench: new Set(), friendBench: !!npc && !npc.front, seq: npc?.front ? ['f'] : [], lu: [], u: 0,
+    };
+    return { cores: !shard || shard.index === 0 ? [pack(free)] : [], coresAtk: [], simulated: 0, bestFail: null, noOc: false };
+  }
   const byNo = new Map(pool.map((p) => [p.svt.no, p]));
   const allByNo = new Map(all.map((s) => [s.no, s]));
   const cfg = (p: PoolEntry, role: 'dealer' | 'support', plusAtk = 0): ActorCfg =>
@@ -558,7 +568,7 @@ export function finishSearch(parts: CorePart[], pool: PoolEntry[], all: Servant[
     }
   }
   // 보여 줄 결과만, 없어도 클리어되는 스킬을 뺀다. 마술예장·령주 스킬이 하나도 남지 않으면 그 조건도 뗀다.
-  if (rel) {
+  if (rel && quest.waves.length) {
     const bySim = new Map<SimResult, Core>();
     for (const c of [...cores, ...coresAtk]) if (!bySim.has(c.sim)) bySim.set(c.sim, c);
     const done = new Map<SimResult, SimResult>();
