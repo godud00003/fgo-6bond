@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import SearchWorker from './worker.ts?worker&inline';
 import UpdateWorker from './update.worker.ts?worker&inline';
 import { DATA_FMT, latestKr, loadCached, saveCached, type Dataset } from './update.ts';
-import { syncAvailable, useCloudSync } from './sync.ts';
 import { fetchQuest, namuQuery, resolveQuest, type Candidate } from './engine/quest.ts';
 import type { CEStock, CorePart, PartyResult, PoolEntry, SearchOutput, Settings } from './engine/search.ts';
 import type { BondCE, MysticCode, QuestData, Rel, Servant, War } from './engine/types.ts';
@@ -56,13 +55,6 @@ export default function App() {
   const [roster, setRoster] = usePersist<Roster>('fgo-bond.roster', {});
   const [stock, setStock] = usePersist<Stock>('fgo-bond.stock', {});
   const [prefs, setPrefs] = usePersist<Prefs>('fgo-bond.prefs', DEFAULT_PREFS);
-  // 구글 계정으로 로그인하면 세 가지를 다른 기기와 맞춘다
-  const cloudData = useMemo(() => ({ roster, stock, prefs }), [roster, stock, prefs]);
-  const sync = useCloudSync(cloudData, Object.keys(roster).length > 0 || Object.keys(stock).length > 0, (v) => {
-    setRoster(v.roster ?? {});
-    setStock(v.stock ?? {});
-    setPrefs({ ...DEFAULT_PREFS, ...v.prefs });
-  }, (v) => !Object.keys(v.roster ?? {}).length && !Object.keys(v.stock ?? {}).length);
 
   useEffect(() => {
     // 단일 HTML 배포본에는 게임 데이터가 파일 안에 들어 있다
@@ -139,14 +131,6 @@ export default function App() {
           <label className="check"><input type="checkbox" checked={prefs.autoUpdate ?? true} onChange={(e) => setPrefs((p) => ({ ...p, autoUpdate: e.target.checked }))} /> 열 때마다 자동 업데이트</label>
           {upd && <b>{upd}</b>}
         </p>
-        {syncAvailable && sync.ready && (
-          <p className="muted small dataline">
-            {sync.user
-              ? <>{sync.user.name} 계정으로 다른 기기와 동기화 중 <button onClick={sync.signOut}>로그아웃</button></>
-              : <><button onClick={sync.signIn}>구글 로그인</button> 로그인하면 내 서번트·인연 예장·조건이 PC와 폰에서 자동으로 맞춰집니다.</>}
-            {sync.status && <b>{sync.status}</b>}
-          </p>
-        )}
         <nav>
           <button className={tab === 'party' ? 'on' : ''} onClick={() => setTab('party')}>파티 추천</button>
           <button className={tab === 'roster' ? 'on' : ''} onClick={() => setTab('roster')}>내 서번트 ({owned})</button>
