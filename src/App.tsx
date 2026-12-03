@@ -8,7 +8,7 @@ import type { CEStock, CorePart, PartyResult, PoolEntry, SearchOutput, Settings 
 import type { BondCE, MysticCode, QuestData, Rel, Servant, War } from './engine/types.ts';
 
 type Data = Dataset;
-import { boardScore, importLogin, type Roster, type RosterEntry, type Stock } from './engine/importLogin.ts';
+import { boardScore, importLogin, raiseTo90, type Roster, type RosterEntry, type Stock } from './engine/importLogin.ts';
 
 interface Prefs {
   /** 이벤트 예장(딜러용): 시작 NP(10000 = 100%), 공격 위력 UP(천분율), 가진 장수 */
@@ -16,7 +16,13 @@ interface Prefs {
   poolMode: 'all' | 'owned'; maxTurns: number; costCap: number; roll: number; append2: boolean; append5: boolean; fAppend2: boolean; fAppend5: boolean; fou: number;
   friendCe: string; np5: number; np4: number; np3: number; teapot: number; mc: number; cardNp: number; lv1: boolean; allowDup: boolean; must: number[]; oc: boolean; cs: boolean; npPlan: boolean; autoUpdate: boolean;
   /** 내 서번트를 스킬 레벨 10 / 어펜드 2·5 개방으로 가정하고 계산한다(육성하면 되는 편성 찾기) */
+  /** 프렌드로 빌리는 서번트의 보구 레벨(1~5) */
+  fNp?: number;
+  /** 프렌드로 빌리는 서번트의 레벨(90·100·110·120). 90은 기본 최대 레벨 */
+  fLv?: number;
   maxSkill?: boolean; maxAppend?: boolean;
+  /** 내 서번트 중 Lv90 미만을 Lv90까지 올린 것으로 가정하고 계산한다 */
+  maxLevel?: boolean;
   /** 인연 우선 서번트(도감 번호): 이 서번트가 받는 인연이 가장 큰 구성을 먼저 찾는다 */
   focus?: number[];
   /** 클래스 스코어: 내 것(없음 / 전부 개방 / 가져온 데이터), 프렌드 것, 가져온 판별 수치 */
@@ -159,6 +165,8 @@ function buildPool(data: Data, roster: Roster, prefs: Prefs): PoolEntry[] {
     const useOwn = !!r?.owned;
     // 재림 단계에 따라 특성이 달라지는 서번트는 등록한 단계의 특성으로 판정한다
     const stage = useOwn && svt.asc ? svt.asc[r.asc ?? 4] : undefined;
+    // 육성 가정: Lv90 미만인 내 서번트는 Lv90까지 올린 ATK로 본다
+    const up = useOwn && prefs.maxLevel ? raiseTo90(svt, r, prefs.fou) : null;
     out.push({
       svt: stage ? { ...svt, traits: stage } : svt, npLv: useOwn ? r.npLv : npDefault, skillLv: useOwn && !prefs.maxSkill ? r.skillLv : 10,
       skillLvs: useOwn && !prefs.maxSkill ? r.skills : undefined,
@@ -166,7 +174,7 @@ function buildPool(data: Data, roster: Roster, prefs: Prefs): PoolEntry[] {
       startNp: !useOwn ? undefined : prefs.maxAppend ? Math.max(r.startNp ?? 0, 2000) : r.startNp, reload: !useOwn ? undefined : prefs.maxAppend ? 3 : r.reload,
       // 레벨 1 고정 퀘스트: 레벨 1 ATK + 포우 강화(가져온 서번트는 실제 강화량)
       atk: prefs.lv1 ? svt.atk[1] + (useOwn && r.fou !== undefined ? r.fou : prefs.fou)
-        : useOwn && r.atk ? r.atk : svt.atk[useOwn ? r.lv : 'max'] + prefs.fou, weight: useOwn && (r.bondMax || r.bond15) ? 0 : 1, bond15: useOwn && !!r.bond15,
+        : up ? up.atk : useOwn && r.atk ? r.atk : svt.atk[useOwn ? r.lv : 'max'] + prefs.fou, weight: useOwn && (r.bondMax || r.bond15) ? 0 : 1, bond15: useOwn && !!r.bond15,
     });
   }
   return out;
@@ -260,7 +268,7 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
     const settings: Settings = {
       score: scoreOf(prefs.score), friendScore: scoreOf(prefs.fScore),
       maxTurns: prefs.maxTurns, costCap: prefs.costCap, roll: prefs.roll, startNp: prefs.append2 ? 2000 : 0, reload: prefs.append5 ? 3 : 0,
-      friendAppendNp: (prefs.fAppend2 ?? true) ? 2000 : 0, friendReload: (prefs.fAppend5 ?? true) ? 3 : 0,
+      friendAppendNp: (prefs.fAppend2 ?? true) ? 2000 : 0, friendReload: (prefs.fAppend5 ?? true) ? 3 : 0, friendNpLv: prefs.fNp ?? 1, friendLv: prefs.fLv ?? 90,
       // 프렌드 예장 칸은 하나: 인연 예장이거나, 시작 NP 예장(np:수치)이거나
       friendCe: fNo && fNo !== 'np' && fNo !== 'auto' ? { no: Number(fNo), mlb: fMlb === '1' } : null, friendCeAuto: fNo === 'auto', friendStartNp: fNo === 'np' ? Number(fMlb) : 0, topN: 10, teapot: prefs.teapot,
       // 마술예장: -1 자동 선택, 0 사용 안 함, 그 외 지정
@@ -454,6 +462,8 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
             <div className="opts">
               <label className="check" title="프렌드로 빌리는 서번트가 어펜드 스킬 2를 열었는지. 빌리는 상대에 따라 다르니 실제 프렌드에 맞게 고르세요."><input type="checkbox" checked={prefs.fAppend2 ?? true} onChange={(e) => set('fAppend2', e.target.checked)} /> 어펜드 2 (시작 NP 20%)</label>
               <label className="check" title="프렌드로 빌리는 서번트가 어펜드 스킬 5를 Lv10까지 올렸는지."><input type="checkbox" checked={prefs.fAppend5 ?? true} onChange={(e) => set('fAppend5', e.target.checked)} /> 어펜드 5 (쿨타임 -1)</label>
+              <label className="check" title="프렌드로 빌리는 서번트의 보구 레벨. 빌리는 상대에 따라 다르니 실제 프렌드에 맞게 고르세요. 지정 서포트(NPC)에는 적용되지 않습니다.">보구 레벨 <NumSel v={prefs.fNp ?? 1} on={(v) => set('fNp', v)} /></label>
+              <label className="check" title="프렌드로 빌리는 서번트의 레벨(ATK만 달라집니다). 90은 성배를 쓰지 않은 기본 최대 레벨이라 ★4 이하는 그 등급의 최대 레벨로 계산합니다. 지정 서포트(NPC)와 레벨 1 고정 퀘스트에는 적용되지 않습니다.">레벨 <select value={prefs.fLv ?? 90} onChange={(e) => set('fLv', Number(e.target.value))}>{[90, 100, 110, 120].map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
             </div>
           </div>
           <div className="optgroup">
@@ -461,6 +471,7 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
             <div className="opts">
               <label className="check" title="등록한 내 서번트의 스킬을 전부 레벨 10으로 보고 계산합니다. 지금은 안 되지만 스킬을 올리면 되는 편성을 찾을 때 켭니다. 결과에 어떤 서번트의 스킬을 올려야 하는지 표시됩니다."><input type="checkbox" checked={!!prefs.maxSkill} onChange={(e) => set('maxSkill', e.target.checked)} /> 스킬 전부 Lv10</label>
               <label className="check" title="등록한 내 서번트가 어펜드 스킬 2(시작 NP 20%)와 어펜드 스킬 5 Lv10(쿨타임 -1)을 연 것으로 보고 계산합니다. 결과에 어떤 서번트의 어펜드를 열어야 하는지 표시됩니다."><input type="checkbox" checked={!!prefs.maxAppend} onChange={(e) => set('maxAppend', e.target.checked)} /> 어펜드 2·5 개방</label>
+              <label className="check" title="등록한 내 서번트 중 레벨 90 미만인 서번트를 레벨 90까지 올린 것으로 보고 계산합니다(ATK만 달라집니다). ★4 이하는 성배가 필요합니다. 결과에 어떤 서번트의 레벨을 올려야 하는지, 성배가 몇 개 드는지 표시됩니다."><input type="checkbox" checked={!!prefs.maxLevel} onChange={(e) => set('maxLevel', e.target.checked)} /> 레벨 90</label>
             </div>
           </div>
           <div className="optgroup">
@@ -569,7 +580,7 @@ function Face({ src, name }: { src: string; name: string }) {
 
 /** 육성 가정으로 계산했을 때, 이 편성의 딜러·서포터 중 실제 육성이 가정에 못 미치는 서번트와 올려야 할 것 */
 function raiseList(r: PartyResult, roster: Roster, prefs: Prefs): { name: string; todo: string[] }[] {
-  if (!prefs.maxSkill && !prefs.maxAppend) return [];
+  if (!prefs.maxSkill && !prefs.maxAppend && !prefs.maxLevel) return [];
   const out: { name: string; todo: string[] }[] = [];
   for (const m of [...r.front, ...r.back]) {
     if (!m.svt || m.friend || m.role === 'filler') continue;
@@ -584,6 +595,9 @@ function raiseList(r: PartyResult, roster: Roster, prefs: Prefs): { name: string
       if ((ro.startNp ?? (prefs.append2 ? 2000 : 0)) < 2000) todo.push('어펜드 2 (시작 NP 20%)');
       if ((ro.reload ?? ((prefs.append5 ?? true) ? 3 : 0)) < 3) todo.push('어펜드 5 Lv10');
     }
+    // 레벨 1 고정 퀘스트에서는 레벨을 올려도 달라지지 않는다
+    const up = prefs.maxLevel && !prefs.lv1 ? raiseTo90(m.svt, ro, prefs.fou) : null;
+    if (up) todo.push(`레벨 ${up.level} → 90${up.grails ? ` (성배 ${up.grails}개)` : ''}`);
     if (todo.length) out.push({ name: m.svt.name, todo });
   }
   return out;

@@ -17,6 +17,10 @@ export interface Settings {
   friendCeAuto?: boolean;
   /** 프렌드 서번트의 어펜드: 시작 NP(어펜드 2)와 스킬 재장전 횟수(어펜드 5). 없으면 startNp·reload와 같게 본다. */
   friendAppendNp?: number; friendReload?: number;
+  /** 프렌드 서번트의 보구 레벨(1~5). 없으면 1 */
+  friendNpLv?: number;
+  /** 프렌드 서번트의 레벨(90·100·110·120). 없거나 90이면 기본 최대 레벨(★5는 90) */
+  friendLv?: number;
   /** 프렌드가 인연 예장 대신 시작 NP 예장을 낀 경우의 추가 시작 NP (10000 = 100%). friendCe와 함께 쓸 수 없다. */
   friendStartNp?: number;
   /** 찻주전자 배수(1 = 미사용). 최종 인연 포인트에 곱해진다. */
@@ -215,9 +219,13 @@ export function findCores(
   const allByNo = new Map(all.map((s) => [s.no, s]));
   const cfg = (p: PoolEntry, role: 'dealer' | 'support', plusAtk = 0): ActorCfg =>
     ({ svt: p.svt, npLv: p.npLv, skillLv: p.skillLv, skillLvs: p.skillLvs, atk: p.atk + plusAtk, startNp: p.startNp ?? st.startNp, reload: p.reload ?? st.reload ?? 0, role });
+  /** 프렌드의 ATK(포우 제외): 레벨 90 이하 설정이면 기본 최대 레벨, 그보다 높으면 그 레벨의 수치(레벨별 표가 없으면 100·120 수치 중 낮은 쪽) */
+  const fLv = st.friendLv ?? 90;
+  const lentAtk = (s: Servant): number =>
+    st.lv1 ? s.atk[1] : fLv <= 90 ? s.atk.max : s.growth?.[fLv - 1] ?? (fLv >= 120 ? s.atk[120] : fLv >= 100 ? s.atk[100] : s.atk.max);
   /** 빌린 프렌드(풀스펙 가정) */
   const lentCfg = (s: Servant, role: 'dealer' | 'support' = 'support'): ActorCfg =>
-    ({ svt: s, npLv: 1, skillLv: 10, atk: (st.lv1 ? s.atk[1] : s.atk.max) + 1000, startNp: (st.friendAppendNp ?? st.startNp) + (st.friendStartNp ?? 0), reload: st.friendReload ?? st.reload ?? 0, role, friend: true });
+    ({ svt: s, npLv: st.friendNpLv ?? 1, skillLv: 10, atk: lentAtk(s) + 1000, startNp: (st.friendAppendNp ?? st.startNp) + (st.friendStartNp ?? 0), reload: st.friendReload ?? st.reload ?? 0, role, friend: true });
   /** 서포트 자리: 지정 서포트(NPC)가 있으면 그 NPC를 정해진 육성 상태 그대로(예장·어펜드 없음), 없으면 빌린 프렌드 */
   const friendCfg = (s: Servant, role: 'dealer' | 'support' = 'support'): ActorCfg => (npc
     ? { svt: npc.svt, npLv: npc.npLv, skillLv: 10, skillLvs: npc.skillLvs, atk: st.lv1 ? npc.svt.atk[1] : npc.atk, startNp: 0, reload: 0, role, friend: true, npc: true }
@@ -433,7 +441,7 @@ const tryLineup = (slots: Slot[], mcs: (MysticCode | null)[]): number => {
         else if (combo.length === 1) okSingles.add(combo[0]);
       }
     }
-    // 프렌드로 같은 딜러를 빌려 보구를 번갈아 쓰는 편성(프렌드 보구 레벨은 1로 가정)
+    // 프렌드로 같은 딜러를 빌려 보구를 번갈아 쓰는 편성(프렌드 보구 레벨은 조건 탭의 설정, 기본 1)
     if (allowDup && !soloOk && !tryLineup([deal(d, { boost: true }), deal(d, { friendOnly: true })], mcList)) {
       for (const n of supports) if (n !== d.svt.no) tryLineup([deal(d, { boost: true }), deal(d, { friendOnly: true }), sup(n)], mcList);
     }

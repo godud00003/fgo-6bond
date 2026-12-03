@@ -159,6 +159,21 @@ function atkAt(svt: Servant, lv: number, maxLv: number): number {
 }
 
 /**
+ * 육성 가정 "레벨 90": 등록한 서번트가 Lv90 미만이면 Lv90까지 올렸을 때의 ATK(포우 포함)와
+ * 지금 레벨, 더 필요한 성배 수를 돌려준다. 이미 Lv90 이상이면 null.
+ */
+export function raiseTo90(svt: Servant, r: RosterEntry, fouDefault: number): { level: number; atk: number; grails: number } | null {
+  const maxLv = (ASC_CAP[svt.rarity] ?? ASC_CAP[3])[4];
+  const level = r.level ?? (r.lv === '120' ? 120 : r.lv === '100' ? 100 : maxLv);
+  if (level >= 90) return null;
+  // 지금 레벨 상한(기본 최대에서 이미 쓴 성배만큼 올라간 값)에서 90까지 남은 성배
+  let cap = maxLv, grails = 0;
+  while (cap < level) cap = grailLevel(cap, 1);
+  for (; cap < 90; grails++) cap = grailLevel(cap, 1);
+  return { level, atk: atkAt(svt, 90, maxLv) + (r.fou ?? fouDefault), grails };
+}
+
+/**
  * Chaldea 백업에는 레벨이 없고 재림 단계와 성배 수만 있다. 그래서 레벨은 이렇게 본다:
  * 재림 4단계는 기본 최대(+성배), 1~3단계는 그 단계의 레벨 상한, 0단계는 Lv1.
  * (실제 계정과 대조하면 재림한 서번트는 대개 그 단계의 상한까지, 재림하지 않은 서번트는 대개 Lv1이다.)
