@@ -94,6 +94,8 @@ const hasAny = (list: number[] | undefined, set: number[]) => !list || !list.len
 // 전투 기록에 쓰는 이름. 프렌드는 '(프렌드)'를 붙이고, 이름이 같은 다른 서번트가 함께 있으면 클래스로 구분한다.
 const labels = new WeakMap<ActorCfg, string>();
 const nameOf = (a: Actor) => labels.get(a.cfg) ?? a.cfg.svt.name;
+/** NP 게이지 상한: 보구 레벨 1은 100%, 2~4는 200%, 5는 300% */
+const npCap = (a: { cfg: { npLv: number } }) => (a.cfg.npLv >= 5 ? 30000 : a.cfg.npLv >= 2 ? 20000 : 10000);
 const CLASS_LABEL: Record<string, string> = {
   saber: '세이버', archer: '아처', lancer: '랜서', rider: '라이더', caster: '캐스터', assassin: '어새신', berserker: '버서커',
   shielder: '실더', ruler: '룰러', avenger: '어벤저', alterEgo: '얼터에고', moonCancer: '문캔서', foreigner: '포리너', pretender: '프리텐더', beast: '비스트',
@@ -236,7 +238,7 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
         const en = kind === 0 || kind === 1 ? [] : alive(s);
         n = al.reduce((c, x) => c + countIndiv(actorTraits(x), x.buffs, list), 0) + en.reduce((c, e) => c + countIndiv(enemyTraits(e), e.buffs, list), 0);
       }
-      a.gauge = Math.min(30000, a.gauge + v * n);
+      a.gauge = Math.min(npCap(a), a.gauge + v * n);
     }
     return;
   }
@@ -252,10 +254,10 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
     allies = allies.filter((a) => (sv.Rate ?? 1000) + g + receiveRate(a, fn) >= 1000);
     if (!allies.length) return;
   }
-  if (fn.t === 'gainMultiplyNp') { for (const a of allies) a.gauge = Math.min(30000, a.gauge + Math.floor((a.gauge * v) / 1000)); return; }
+  if (fn.t === 'gainMultiplyNp') { for (const a of allies) a.gauge = Math.min(npCap(a), a.gauge + Math.floor((a.gauge * v) / 1000)); return; }
   // 다른 아군의 NP를 줄이고, 줄어든 만큼 자신이 얻는다
-  if (fn.t === 'absorbNp') { let got = 0; for (const a of allies) { const d = Math.min(a.gauge, v); a.gauge -= d; got += d; } user.gauge = Math.min(30000, user.gauge + got); return; }
-  if (fn.t === 'gainNp') for (const a of allies) a.gauge = Math.min(30000, a.gauge + v);
+  if (fn.t === 'absorbNp') { let got = 0; for (const a of allies) { const d = Math.min(a.gauge, v); a.gauge -= d; got += d; } user.gauge = Math.min(npCap(user), user.gauge + got); return; }
+  if (fn.t === 'gainNp') for (const a of allies) a.gauge = Math.min(npCap(a), a.gauge + v);
   else if (fn.t === 'lossNp') for (const a of allies) a.gauge = Math.max(0, a.gauge - v);
   // 쿨타임 단축: Value2가 있으면 그 번호의 스킬만 줄인다(예: 토네리코 보구는 3스킬만)
   else if (fn.t === 'shortenSkill') for (const a of allies) a.cd = a.cd.map((c, i) => (sv.Value2 && sv.Value2 - 1 !== i ? c : Math.max(0, c - v)));
@@ -424,7 +426,7 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
       }
     }
   }
-  a.gauge = Math.min(30000, a.gauge + refund);
+  a.gauge = Math.min(npCap(a), a.gauge + refund);
   entry.refund = refund;
   // 횟수제 버프는 공격할 때만 줄어든다(대미지 없는 보구는 그대로 둔다)
   if (np.dmg) for (const b of a.buffs) if (b.count > 0 && CONSUMED.has(b.t)) b.count--;
@@ -795,15 +797,15 @@ function playTurn(s: State, mode: SimMode, log: TurnLog) {
 function endTurn(s: State): boolean {
   if (s.master) s.master.cd = s.master.cd.map((c) => Math.max(0, c - 1));
   for (const a of s.actors) {
-    if (!a.fired && s.cardNp) a.gauge = Math.min(30000, a.gauge + s.cardNp);
+    if (!a.fired && s.cardNp) a.gauge = Math.min(npCap(a), a.gauge + s.cardNp);
     a.fired = false;
-    for (const b of a.buffs) if (b.t === 'regainNp') a.gauge = Math.min(30000, a.gauge + b.val);
+    for (const b of a.buffs) if (b.t === 'regainNp') a.gauge = Math.min(npCap(a), a.gauge + b.val);
     // 턴 종료 시 발동하는 효과: NP 증감, 강화 해제 + 행동 불능(오베론의 꿈의 끝)
     let clear = false;
     for (const b of a.buffs) {
       if (b.t !== 'turnEnd' || !b.d.te) continue;
       for (const fx of b.d.te) {
-        if (fx.t === 'gainNp') a.gauge = Math.min(30000, a.gauge + (fx.v ?? 0));
+        if (fx.t === 'gainNp') a.gauge = Math.min(npCap(a), a.gauge + (fx.v ?? 0));
         else if (fx.t === 'lossNp') a.gauge = Math.max(0, a.gauge - (fx.v ?? 0));
         else if (fx.t === 'clear') clear = true;
         else if (fx.t === 'disable') a.disabled = true;
@@ -847,7 +849,7 @@ const SCORE_CARD = [4002, 4001, 4003]; // 버스터, 아츠, 퀵 카드 특성
 
 // 선쿨타임이 있는 스킬은 그만큼 기다려야 쓸 수 있다
 const mkActor = (cfg: ActorCfg): Actor => ({
-  cfg, gauge: cfg.startNp, buffs: [], fired: false, reload: cfg.reload ?? 0, reloaded: [],
+  cfg, gauge: Math.min(npCap({ cfg }), cfg.startNp), buffs: [], fired: false, reload: cfg.reload ?? 0, reloaded: [],
   cd: cfg.svt.skills.map((sk, i) => { const lv = cfg.skillLvs?.[i] ?? cfg.skillLv; return sk.init?.[Math.min(lv, sk.init.length) - 1] ?? 0; }),
 });
 
