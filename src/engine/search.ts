@@ -299,6 +299,12 @@ export function findCores(
   let unit = -1;
   const mine = () => { unit++; return !shard || unit % shard.count === shard.index; };
 
+  /** 전투 결과를 가르는 육성 상태(값이 클수록 유리): 시작 NP, 스킬 재장전, 스킬 레벨, 보구 레벨, (공격 보구면) ATK */
+  const specOf = (c: ActorCfg): number[] =>
+    [c.startNp, c.reload ?? 0, ...[0, 1, 2].map((i) => c.skillLvs?.[i] ?? c.skillLv), c.npLv, ...(c.svt.np?.dmg ? [c.atk] : [])];
+  // 클래스 스코어가 내 서번트와 프렌드에서 다르면 육성 상태가 같아도 결과가 다를 수 있다
+  const scoreDiff = JSON.stringify(st.score ?? null) !== JSON.stringify(st.friendScore ?? null);
+
   /** 편성의 한 자리. no는 도감 번호. */
   interface Slot {
     no: number; role: 'dealer' | 'support';
@@ -407,10 +413,26 @@ const tryLineup = (slots: Slot[], mcs: (MysticCode | null)[]): number => {
       for (const f of as) { const r = attempt(f); if (r) { push(f, r); best = best === 1 ? 1 : r.atk ? 2 : 1; } }
       return best;
     }
-    const r = attempt(as[0]);
-    if (!r) return 0;
-    for (const f of as) push(f, r);
-    return r.atk ? 2 : 1;
+    // 프렌드는 조건 탭의 프렌드 설정(어펜드·보구 레벨·레벨)으로, 내 서번트는 등록한 육성 상태로 계산한다.
+    // 누가 프렌드인지에 따라 전투 조건이 달라지므로, 조건이 같은 배치끼리만 계산 결과를 함께 쓴다.
+    const groups = new Map<string, { fs: number[]; specs: number[][] }>();
+    for (const f of as) {
+      const specs = slots.map((s, i) => specOf(i === f ? friendCfg(allByNo.get(s.no)!, s.role) : cfg(byNo.get(s.no)!, s.role)));
+      const key = slots.map((s, i) => `${s.no}:${s.role}:${+!!s.bench}${+!!s.swapOut}${+!!s.boost}:${specs[i].join(',')}${scoreDiff && i === f ? ':f' : ''}`).sort().join('|');
+      const g = groups.get(key);
+      if (g) g.fs.push(f); else groups.set(key, { fs: [f], specs });
+    }
+    let best = 0;
+    const failed: number[][][] = [];
+    for (const g of groups.values()) {
+      // 이미 실패한 배치보다 모든 자리의 조건이 같거나 나쁘면 계산하지 않는다
+      if (!scoreDiff && failed.some((x) => g.specs.every((v, i) => v.every((n, k) => n <= x[i][k])))) continue;
+      const r = attempt(g.fs[0]);
+      if (!r) { failed.push(g.specs); continue; }
+      for (const f of g.fs) push(f, r);
+      best = best === 1 ? 1 : r.atk ? 2 : 1;
+    }
+    return best;
   };
   const sup = (no: number, o: Partial<Slot> = {}): Slot => ({ no, role: 'support', ...o });
   const deal = (d: PoolEntry, o: Partial<Slot> = {}): Slot => ({ no: d.svt.no, role: 'dealer', ...o });
