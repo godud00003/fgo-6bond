@@ -8,6 +8,8 @@ export interface PoolEntry {
   skillLvs?: number[]; startNp?: number;
   /** 어펜드 스킬 5(스킬 재장전) 횟수(없으면 공통 설정) */
   reload?: number;
+  /** 퀘스트의 고정 출전 NPC: 내 서번트 자리를 차지하지만 인연을 받지 않고, 인연 예장·ATK 예장도 끼지 않는다 */
+  guest?: boolean;
 }
 export interface CEStock { ce: BondCE; count: number; mlb: boolean; /** 보유한 예장의 실제 ATK(없으면 최대 레벨 기준) */ atk?: number }
 export interface Settings {
@@ -52,6 +54,8 @@ export interface Settings {
   allowDup?: boolean;
   /** 반드시 내 파티에 포함할 서번트(도감 번호). 딜러·서포터가 아니면 인연용 자리에 넣는다. */
   must?: number[];
+  /** 프렌드로 빌릴 수 없는 서번트(도감 번호). 퀘스트의 편성 제한에서 채워진다. */
+  friendBan?: number[];
   /** must 중 전열(스타팅 멤버)에서 시작해야 하는 서번트(도감 번호). 퀘스트의 편성 제한에서 채워진다. */
   mustFront?: number[];
   /**
@@ -82,6 +86,8 @@ export interface Member {
   sub?: boolean; swapOut?: boolean;
   /** 퀘스트가 지정한 서포트(NPC). friend와 함께 켜진다. */
   npc?: boolean;
+  /** 퀘스트의 고정 출전 NPC(내 서번트 자리를 차지한다) */
+  guest?: boolean;
   /** 인연 우선 서번트 */
   focus?: boolean;
   /** 이 서번트에게 끼우는 예장(인연 효과는 누가 껴도 같고, ATK가 높은 예장을 딜러에게 먼저 준다). 프렌드는 프렌드가 낀 예장. */
@@ -180,6 +186,17 @@ function questRules(pool: PoolEntry[], all: Servant[], quest: QuestData, st: Set
     st = { ...st, friendCe: null, friendCeAuto: false, friendStartNp: 0 };
     all = [...all.filter((s) => s.no !== npc.svt.no), npc.svt];
   }
+  // 고정 출전 NPC: 정해진 육성 상태의 내 서번트처럼 풀에 넣고 반드시 포함시킨다(어펜드·클래스 스코어 없음)
+  const guests = quest.guests ?? [];
+  if (guests.length) {
+    pool = [...pool, ...guests.map((g): PoolEntry => ({
+      svt: g.svt, npLv: g.npLv, skillLv: 10, skillLvs: g.skillLvs, atk: st.lv1 ? g.svt.atk[1] : g.atk, weight: 0, startNp: 0, reload: 0, guest: true,
+    }))];
+    const nos = guests.map((g) => g.svt.no);
+    st = { ...st, must: [...new Set([...(st.must ?? []), ...nos])], mustFront: [...new Set([...(st.mustFront ?? []), ...guests.filter((g) => g.front).map((g) => g.svt.no)])] };
+    // "게스트로만 출전 가능"한 서번트는 프렌드로도 빌릴 수 없다
+    if (ban?.length) st = { ...st, friendBan: all.filter((s) => ban.includes(s.id)).map((s) => s.no) };
+  }
   return { pool, all, st };
 }
 
@@ -218,7 +235,7 @@ export function findCores(
   const byNo = new Map(pool.map((p) => [p.svt.no, p]));
   const allByNo = new Map(all.map((s) => [s.no, s]));
   const cfg = (p: PoolEntry, role: 'dealer' | 'support', plusAtk = 0): ActorCfg =>
-    ({ svt: p.svt, npLv: p.npLv, skillLv: p.skillLv, skillLvs: p.skillLvs, atk: p.atk + plusAtk, startNp: p.startNp ?? st.startNp, reload: p.reload ?? st.reload ?? 0, role });
+    ({ svt: p.svt, npLv: p.npLv, skillLv: p.skillLv, skillLvs: p.skillLvs, atk: p.atk + (p.guest ? 0 : plusAtk), startNp: p.startNp ?? st.startNp, reload: p.reload ?? st.reload ?? 0, role, npc: p.guest || undefined });
   /** 프렌드의 ATK(포우 제외): 레벨 90 이하 설정이면 기본 최대 레벨, 그보다 높으면 그 레벨의 수치(레벨별 표가 없으면 100·120 수치 중 낮은 쪽) */
   const fLv = st.friendLv ?? 90;
   const lentAtk = (s: Servant): number =>
@@ -250,7 +267,10 @@ export function findCores(
 
   const dealers = pool.filter((p) => p.svt.np?.dmg);
   // 지정 서포트는 스킬만 쓰는 서포터로도 세워 본다
-  const supports = [...SUPPORT_NOS.filter((n) => allByNo.has(n)), ...(npc && !SUPPORT_NOS.includes(npc.svt.no) ? [npc.svt.no] : [])];
+  // 고정 출전 NPC도 스킬만 쓰는 서포터로 세워 본다
+  const guestNos = pool.filter((p) => p.guest).map((p) => p.svt.no);
+  const friendBan = new Set(st.friendBan ?? []);
+  const supports = [...SUPPORT_NOS.filter((n) => allByNo.has(n)), ...(npc && !SUPPORT_NOS.includes(npc.svt.no) ? [npc.svt.no] : []), ...guestNos];
   // 서포터 조합: 없음, 1명, 2명(같은 서번트 2명 포함)
   const combos: number[][] = [[]];
   for (const a of supports) combos.push([a]);
@@ -322,6 +342,8 @@ export function findCores(
     for (let f = -1; f < slots.length; f++) {
       if (fixed >= 0 && f !== fixed) continue;
       if (f >= 0 && (slots[f].boost || (slots[f].role === 'dealer' && !slots[f].friendOnly && !slots[f].sub))) continue;
+      // 프렌드로 빌릴 수 없는 서번트: 고정 출전 NPC, 편성 제한에 걸린 서번트
+      if (f >= 0 && (!allByNo.has(slots[f].no) || friendBan.has(slots[f].no))) continue;
       const own = slots.filter((_, i) => i !== f).map((s) => s.no);
       if (own.some((n) => !byNo.has(n)) || new Set(own).size !== own.length) continue;
       if (npc) {
@@ -350,7 +372,7 @@ const tryLineup = (slots: Slot[], mcs: (MysticCode | null)[]): number => {
         // 이벤트 예장을 끼는 자리: 주 딜러 먼저, 그다음 내 딜러를 자리 순으로, 가진 장수만큼
         const evAt = new Set<number>();
         if (on && ev) {
-          const order = slots.map((_, i) => i).filter((i) => i !== f0 && slots[i].role === 'dealer')
+          const order = slots.map((_, i) => i).filter((i) => i !== f0 && slots[i].role === 'dealer' && !byNo.get(slots[i].no)?.guest)
             .sort((a, b) => Number(!!slots[b].boost) - Number(!!slots[a].boost));
           for (const i of order.slice(0, ev.count)) evAt.add(i);
         }
@@ -622,7 +644,7 @@ export function finishSearch(parts: CorePart[], pool: PoolEntry[], all: Servant[
     const missing = (st.must ?? []).filter((no) => !byNo.has(no)).map((no) => allByNo.get(no)?.name ?? `#${no}`);
     note = missing.length
       ? `필수 포함 서번트가 서번트 풀에 없습니다: ${missing.join(', ')}. 보유 서번트만 쓰는 중이라면 "내 서번트"에 등록되어 있는지 확인하세요.`
-      : `클리어되는 조합은 있지만, 필수 포함 서번트를 모두 넣으면 자리(내 서번트 5기${st.mustFront?.length ? ', 전열 3자리' : ''})나 코스트가 모자랍니다.`;
+      : `클리어되는 조합은 있지만, 필수 포함 서번트를 모두 넣으면 자리(내 서번트 5기, 고정 출전 NPC 포함${st.mustFront?.length ? ', 전열 3자리' : ''})나 코스트가 모자랍니다.`;
   }
   if (noOc) note = [note, '오더 체인지를 켰지만 고른 마술예장에 오더 체인지가 없어 쓰지 않았습니다. 마술예장을 자동 선택으로 두거나 전투복·결전용 제복을 고르세요.'].filter(Boolean).join(' ');
   const fail = bestFail as CorePart['bestFail'];
@@ -664,8 +686,10 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
   const cap = st.costCap - (forced ? forced.ce.cost * nForced : 0);
   if (cap < 0) return [];
   const isEv = forced?.ce.no === EVENT_CE_NO;
-  const SLOTS = 5;                 // 내 서번트 자리
-  const CE_SLOTS = 5 - nForced;    // 자유롭게 고를 수 있는 예장 칸
+  const SLOTS = 5;                 // 내 서번트 자리(고정 출전 NPC 포함)
+  const nGuests = pool.filter((p) => p.guest).length;
+  const CE_SLOTS = 5 - nGuests - nForced;    // 자유롭게 고를 수 있는 예장 칸(고정 출전 NPC는 예장을 끼지 않는다)
+  if (CE_SLOTS < 0) return [];
   const pctOf = (s: CEStock) => s.ce.val[s.mlb ? 1 : 0];
   const xVal = forced ? pctOf(forced) : 0;
   const xCondFor = (traits: number[]) => (forced && forced.ce.kind === 'pct' && forced.ce.cond.length && condMatch(forced.ce.cond, traits) ? xVal : 0);
@@ -777,7 +801,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
     // 코스트별 후보(조건 일치율 높은 순) + 인연이 필요 없는 저코스트 서번트
     const classes: number[][] = costs.map((c) =>
       pool.map((_, i) => i).filter((i) => pool[i].weight > 0 && pool[i].svt.cost === c).sort((a, b) => condPct[b] - condPct[a]).slice(0, 9));
-    const zero = pool.map((_, i) => i).filter((i) => pool[i].weight <= 0).sort((a, b) => is15[b] - is15[a] || pool[a].svt.cost - pool[b].svt.cost).slice(0, 9);
+    const zero = pool.map((_, i) => i).filter((i) => pool[i].weight <= 0 && !pool[i].guest).sort((a, b) => is15[b] - is15[a] || pool[a].svt.cost - pool[b].svt.cost).slice(0, 9);
     if (zero.length) classes.push(zero);
     const r = CE_SLOTS - used;
     if (r < 0) return;
@@ -866,7 +890,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
     const friendFront = b.core.friend ? !b.core.friendBench : !!npc?.front;
     const allFront = friendFront && !npc ? FRONT_FRIEND : 0;
     const mk = (p: PoolEntry, role: Member['role'], inFront: boolean): Member => ({
-      svt: p.svt, friend: false, role, counted: p.weight > 0, focus: focusNos.has(p.svt.no) || undefined,
+      svt: p.svt, friend: false, role, counted: p.weight > 0, focus: focusNos.has(p.svt.no) || undefined, guest: p.guest || undefined,
       bond: bondFor(base, allFront + (inFront ? FRONT_OWN : 0), pctFor(p.svt.traits), flat) * st.teapot,
     });
     const coreMembers = b.core.own.map((p): Member => {
@@ -897,10 +921,11 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
     // 이벤트 예장을 끼는 내 딜러(시뮬레이션한 편성 그대로)
     const evNos = isEv ? b.core.lu.filter((x) => x.ev && !x.friend).map((x) => x.svt.no) : [];
     // 누가 어떤 예장을 끼는지 정한다: 필수 ATK 예장은 지정된 딜러에게, 나머지는 ATK가 높은 것부터 딜러 → 그 외 순으로
-    const atkDealer = forced ? (b.core.own.find((p) => b.core.roles.get(p.svt.no) === 'dealer' && !p.svt.np?.dies) ?? b.core.own[0]).svt.no : -1;
+    const atkOwner = b.core.own.find((p) => b.core.roles.get(p.svt.no) === 'dealer' && !p.svt.np?.dies && !p.guest) ?? b.core.own.find((p) => !p.guest) ?? b.core.own[0];
+    const atkDealer = forced && atkOwner ? atkOwner.svt.no : NaN;
     const ceAtk = (c: { ce: BondCE }) => stock.find((x) => x.ce.no === c.ce.no)?.atk ?? c.ce.atk;
     const rest = ces.slice().sort((x, y) => ceAtk(y) - ceAtk(x));
-    const ownInOrder = [...front, ...back].filter((m) => m.svt && !m.friend);
+    const ownInOrder = [...front, ...back].filter((m) => m.svt && !m.friend && !m.guest);
     for (const m of ownInOrder) if (forced && (isEv ? evNos.includes(m.svt.no) : m.svt.no === atkDealer)) m.ce = { ce: forced.ce, mlb: forced.mlb };
     for (const m of [...ownInOrder.filter((x) => x.role === 'dealer'), ...ownInOrder.filter((x) => x.role !== 'dealer')]) if (!m.ce && rest.length) m.ce = rest.shift();
     if (fCe) for (const m of [...front, ...back]) if (m.friend) m.ce = { ce: fCe, mlb: fMlb === 1 };
@@ -910,7 +935,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
       focus: focusNos.size ? own.reduce((s, m) => s + (m.focus && m.counted ? m.bond : 0), 0) : undefined,
       cost: own.reduce((s, m) => s + m.svt.cost, 0) + allCes.reduce((s, c) => s + c.ce.cost, 0),
       eventCe: isEv ? { name: forced!.ce.name, dealers: evNos.map((no) => b.core.own.find((p) => p.svt.no === no)?.svt.name ?? `#${no}`) } : undefined,
-      atkCe: forced && !isEv ? { ce: forced.ce, atk: forced.atk ?? forced.ce.atk, dealer: (b.core.own.find((p) => b.core.roles.get(p.svt.no) === 'dealer' && !p.svt.np?.dies) ?? b.core.own[0]).svt.name } : undefined,
+      atkCe: forced && !isEv ? { ce: forced.ce, atk: forced.atk ?? forced.ce.atk, dealer: atkOwner?.svt.name ?? '' } : undefined,
       mc: b.core.mc ? { id: b.core.mc.id, name: b.core.mc.name, face: b.core.mc.face } : undefined,
       cs: b.core.cs || undefined,
     });

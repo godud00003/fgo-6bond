@@ -165,17 +165,21 @@ function toNpc(s: any, names: Record<string, string>, servants: Servant[] | unde
 
 /** 지정 서포트의 스킬·보구 이름 중 일본어로 남은 것을 한국 서버 이름으로 바꾼다(받지 못하면 그대로 둔다). */
 export async function localizeNpc(q: QuestData): Promise<QuestData> {
-  const jp = q.npc?.jp;
-  if (!q.npc || !jp) return q;
   const nameOf = async (path: string): Promise<string | undefined> => {
     try { const r = await fetch(`${API}/nice/KR/${path}`); return r.ok ? (await r.json()).name : undefined; } catch { return undefined; }
   };
-  const svt = { ...q.npc.svt, skills: q.npc.svt.skills.slice() };
-  await Promise.all([
-    ...jp.skills.map(async ([i, id]) => { const n = await nameOf(`skill/${id}`); if (n) svt.skills[i] = { ...svt.skills[i], name: n }; }),
-    (async () => { if (jp.np && svt.np) { const n = await nameOf(`NP/${jp.np}`); if (n) svt.np = { ...svt.np, name: n }; } })(),
-  ]);
-  return { ...q, npc: { ...q.npc, svt, jp: undefined } };
+  const one = async (x: NpcSupport): Promise<NpcSupport> => {
+    const jp = x.jp;
+    if (!jp) return x;
+    const svt = { ...x.svt, skills: x.svt.skills.slice() };
+    await Promise.all([
+      ...jp.skills.map(async ([i, id]) => { const n = await nameOf(`skill/${id}`); if (n) svt.skills[i] = { ...svt.skills[i], name: n }; }),
+      (async () => { if (jp.np && svt.np) { const n = await nameOf(`NP/${jp.np}`); if (n) svt.np = { ...svt.np, name: n }; } })(),
+    ]);
+    return { ...x, svt, jp: undefined };
+  };
+  if (!q.npc?.jp && !q.guests?.some((g) => g.jp)) return q;
+  return { ...q, npc: q.npc && await one(q.npc), guests: q.guests && await Promise.all(q.guests.map(one)) };
 }
 
 /** 퀘스트가 쓰는 AI 스크립트: 필드 AI(웨이브에 걸린 기믹)와 적 개별 AI. AI id → Atlas Academy의 /nice/JP/ai 응답 */
@@ -317,10 +321,30 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
     warnings.push(`이 전투에는 ${who}을(를) 내 파티에 넣을 수 없습니다.`);
   }
   const flags: string[] = raw.flags || [];
+  // ---- 고정 출전 NPC(게스트): 전용 편성에서 자리가 정해진 NPC. 내 서번트 자리를 차지하고, 프렌드(서포트)는 따로 고른다.
+  const guests: NpcSupport[] = [];
+  const guestSups = !raw.isNpcOnly && flags.includes('userEventDeck') ? sups.filter((s) => s.script?.eventDeckIndex) : [];
+  const movable = flags.includes('supportSvtEditablePosition');
+  guestSups.forEach((s, i) => {
+    const g = toNpc(s, names, servants, !movable && s.script.eventDeckIndex <= 3);
+    guests.push({ ...g, svt: { ...g.svt, no: -(i + 1), cost: 0 } });
+  });
+  // 출전 인원 제한: 내 서번트 상한이 정확히 (5 - 게스트 수)이고 프렌드 1기까지 6기가 되면 계산에 반영된 것이다.
+  // 그렇지 않으면(예: 게스트 2기 + 내 서번트 4기) 내 서번트를 5 - 게스트 수까지만 넣어 계산하고 경고를 남긴다.
+  const limitOf = (type: string) => { const v = restr.filter((r) => r.type === type && r.rangeType === 'below').map((r) => r.targetVals[0]); return v.length ? Math.min(...v) : undefined; };
+  const ownMax = limitOf('mySvtNum'), partyMax = limitOf('svtNum');
+  const limitsOk = guests.length > 0 && restr.filter((r) => r.type === 'svtNum' || r.type === 'mySvtNum').every((r) => r.rangeType === 'below')
+    && (ownMax === undefined || ownMax === 5 - guests.length) && (partyMax === undefined || partyMax >= 6);
+  if (guests.length) {
+    warnings.push(`고정 출전 NPC가 있는 전투입니다: ${guests.map((g) => `${g.svt.name}(Lv.${g.lv}, 보구 Lv.${g.npLv})`).join(', ')}이(가) 내 서번트 자리를 차지하고 반드시 함께 나갑니다. 내 서번트는 ${5 - guests.length}기까지, 프렌드는 따로 고릅니다. 고정 출전 NPC는 인연을 받지 않고 인연 예장도 낄 수 없습니다.`);
+    if (guests.some((g) => g.front)) warnings.push(`${guests.filter((g) => g.front).map((g) => g.svt.name).join(', ')}은(는) 전열에 고정됩니다.`);
+    const others = sups.filter((s) => !s.script?.eventDeckIndex).map((s) => names[s.svt.id] || servants?.find((x) => x.id === s.svt.id)?.name || s.svt.name);
+    if (others.length) warnings.push(`서포트로 프렌드 대신 NPC ${[...new Set(others)].join(', ')}을(를) 고를 수도 있지만, 그 경우는 계산하지 않습니다(프렌드를 빌리는 것으로 계산).`);
+  }
   const odd = [
     flags.some((f) => f === 'supportOnlyBattle' || f === 'supportOnlyForceBattle') && '서포트만 출전',
-    flags.includes('userEventDeck') && '전용 편성',
-    restr.some((r) => r.type === 'svtNum' || r.type === 'mySvtNum') && '출전 인원 제한',
+    flags.includes('userEventDeck') && !guests.length && '전용 편성',
+    restr.some((r) => r.type === 'svtNum' || r.type === 'mySvtNum') && !limitsOk && '출전 인원 제한',
     flags.includes('disableMasterSkill') && '마스터 스킬 사용 불가',
   ].filter(Boolean);
   if (odd.length) warnings.push(`이 전투에는 계산에 반영하지 못한 편성 제한이 있습니다: ${odd.join(', ')}. 결과가 실제와 다를 수 있습니다.`);
@@ -480,7 +504,7 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
     waveSize: waveSize.some((n) => n !== 3) ? waveSize : undefined,
     waveNoEntry: waveNoEntry.some((l) => l.length) ? waveNoEntry : undefined,
     survive: survive.length ? survive : undefined,
-    npc, ban: ban.length ? ban : undefined, must: must.length ? must : undefined,
+    npc, guests: guests.length ? guests : undefined, ban: ban.length ? ban : undefined, must: must.length ? must : undefined,
   };
 }
 

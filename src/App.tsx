@@ -609,7 +609,7 @@ function raiseList(r: PartyResult, roster: Roster, prefs: Prefs): { name: string
   if (!prefs.maxSkill && !prefs.maxAppend && !prefs.maxLevel) return [];
   const out: { name: string; todo: string[] }[] = [];
   for (const m of [...r.front, ...r.back]) {
-    if (!m.svt || m.friend || m.role === 'filler') continue;
+    if (!m.svt || m.friend || m.guest || m.role === 'filler') continue;
     const ro = roster[m.svt.no];
     if (!ro?.owned) continue;
     const todo: string[] = [];
@@ -638,17 +638,17 @@ function Result({ r, rank, base, wait, raise }: { r: PartyResult; rank: number; 
       {m.svt ? <Face src={m.svt.face} name={m.svt.name} /> : <span className="face ph">?</span>}
       <div className="mname">{m.focus && <b className="bond" title="인연 우선 서번트">★ </b>}{m.svt ? m.svt.name : '프렌드 (자유)'}</div>
       <div className="small muted">
-        {m.npc ? `지정 서포트${m.role === 'dealer' ? ' (딜러)' : m.role === 'filler' ? ' (전투에 쓰지 않음)' : ''}` : m.friend ? (m.svt ? `프렌드 ${m.role === 'dealer' ? '(딜러)' : '서포트'}` : '아무 서번트나') : ROLE_KO[m.role]}
+        {m.guest ? `고정 출전 NPC${m.role === 'dealer' ? ' (딜러)' : m.role === 'support' ? ' (서포터)' : ' (전투에 쓰지 않음)'}` : m.npc ? `지정 서포트${m.role === 'dealer' ? ' (딜러)' : m.role === 'filler' ? ' (전투에 쓰지 않음)' : ''}` : m.friend ? (m.svt ? `프렌드 ${m.role === 'dealer' ? '(딜러)' : '서포트'}` : '아무 서번트나') : ROLE_KO[m.role]}
         {m.sub && <b className="sub"> · 교체 투입</b>}{m.swapOut && <b className="sub"> · 오더 체인지로 나감</b>}
       </div>
-      {m.svt && !m.friend && <div className="small"><b className={m.counted ? 'bond' : 'muted'}>{m.counted ? `+${m.bond.toLocaleString()}` : '인연 MAX'}</b></div>}
+      {m.svt && !m.friend && !m.guest && <div className="small"><b className={m.counted ? 'bond' : 'muted'}>{m.counted ? `+${m.bond.toLocaleString()}` : '인연 MAX'}</b></div>}
       <div className={`slotce ${!m.friend && m.ce && ((r.atkCe && m.ce.ce.no === r.atkCe.ce.no) || (r.eventCe && m.ce.ce.no < 0)) ? 'need' : ''}`}>
         {m.ce ? (
           <>
             <Face src={m.ce.ce.face} name={m.ce.ce.name} />
             <span className="small">{m.ce.ce.name}{m.ce.ce.rarity === 5 && !m.ce.mlb ? ' (미해방)' : ''}</span>
           </>
-        ) : <span className="small muted">{m.friend && !m.npc ? '인연 예장 없음' : '예장 없음'}</span>}
+        ) : <span className="small muted">{m.guest ? 'NPC 고정 예장 (인연 효과 없음)' : m.friend && !m.npc ? '인연 예장 없음' : '예장 없음'}</span>}
       </div>
     </div>
   );

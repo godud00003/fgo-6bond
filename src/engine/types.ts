@@ -147,6 +147,11 @@ export interface QuestData {
   survive?: { wave: number; turns: number; enemies: EnemyDef[] }[];
   /** 지정 서포트(NPC). 있으면 프렌드를 고를 수 없다. */
   npc?: NpcSupport;
+  /**
+   * 고정 출전 NPC(게스트): 내 서번트 자리 하나를 차지한 채 반드시 함께 나간다. 프렌드는 따로 고른다.
+   * svt.no는 도감 번호가 아니라 음수로 매긴 임시 번호다(내 서번트·프렌드와 겹치지 않게).
+   */
+  guests?: NpcSupport[];
   /** 내 파티에 넣을 수 없는 서번트(서번트 id) */
   ban?: number[];
   /** 내 서번트로 전열(스타팅 멤버)에 반드시 세워야 하는 서번트(서번트 id). 퀘스트에 편성 제한이 걸려 있을 때만 들어 있다. */
