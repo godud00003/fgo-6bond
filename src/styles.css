@@ -113,3 +113,9 @@ footer { font-size: 12px; margin-top: 24px; }
 .optgroup .opts { display: flex; flex-wrap: wrap; gap: 6px 22px; }
 .optgroup label { display: inline-flex; font-size: 14px; }
 @media (max-width: 560px) { .optgroup { grid-template-columns: 1fr; gap: 4px; } }
+
+/* 게임 서버 전환(한그오 / 일그오) */
+.region { display: inline-flex; margin-left: 12px; vertical-align: middle; font-size: 14px; font-weight: 400; }
+.region button { border-radius: 0; padding: 4px 12px; }
+.region button:first-child { border-radius: 8px 0 0 8px; }
+.region button:last-child { border-radius: 0 8px 8px 0; margin-left: -1px; }

@@ -29,10 +29,14 @@ const one = (ext) => {
 // HTML 안에 넣어도 태그가 닫히지 않게 한다
 const safe = (s) => s.replace(/<\/(script|style)/gi, '<\\/$1').replace(/<!--/g, '<\\!--');
 
-const data = {};
-for (const f of ['servants', 'ces', 'wars', 'names', 'rel', 'mcs', 'boards', 'meta']) {
-  data[f] = JSON.parse(fs.readFileSync(path.join(root, 'public', 'data', `${f}.json`), 'utf8'));
-}
+// 한국 서버와 일본 서버의 데이터를 따로 담는다
+const read = (dir, names) => {
+  const data = {};
+  for (const f of names) data[f] = JSON.parse(fs.readFileSync(path.join(root, 'public', 'data', dir, `${f}.json`), 'utf8'));
+  return data;
+};
+const NAMES = ['servants', 'ces', 'wars', 'names', 'rel', 'mcs', 'boards', 'meta'];
+const data = read('', NAMES), dataJp = read('jp', [...NAMES, 'ko']);
 
 const html = `<!doctype html>
 <html lang="ko">
@@ -44,7 +48,7 @@ const html = `<!doctype html>
 </head>
 <body>
 <div id="root"></div>
-<script>window.__FGO_DATA__ = ${safe(JSON.stringify(data))};</script>
+<script>window.__FGO_DATA__ = ${safe(JSON.stringify(data))}; window.__FGO_DATA_JP__ = ${safe(JSON.stringify(dataJp))};</script>
 <script type="module">${safe(one('.js'))}</script>
 </body>
 </html>

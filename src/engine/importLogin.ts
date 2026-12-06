@@ -51,11 +51,12 @@ export function boardScore(board: ClassBoard, ids?: number[]): number[] {
   return out;
 }
 
-export function importLogin(text: string, servants: Servant[], ces: BondCE[], boards: ClassBoard[] = []): LoginImport {
+/** region: 지금 보고 있는 서버('KR'·'JP'). Chaldea 백업에 계정이 여럿이면 그 서버의 계정을 고른다. */
+export function importLogin(text: string, servants: Servant[], ces: BondCE[], boards: ClassBoard[] = [], region?: string): LoginImport {
   let json: any;
   try { json = parse(text); } catch { throw new Error('JSON 형식이 아닙니다. 게임 로그인 응답 파일이나 Chaldea 백업 파일인지 확인하세요.'); }
   // Chaldea 앱의 유저데이터 백업(chaldea-userdata-*.json)
-  if (Array.isArray(json?.users) && json.users.length) return importChaldea(json, servants, ces, boards);
+  if (Array.isArray(json?.users) && json.users.length) return importChaldea(json, servants, ces, boards, region);
   const tables = json?.cache?.replaced ?? json?.replaced ?? json;
   const rows: UserSvt[] = [...(tables?.userSvt ?? []), ...(tables?.userSvtStorage ?? [])];
   if (!rows.length) throw new Error('보유 서번트 목록(userSvt)이 없습니다. 게임 로그인 응답 파일인지 확인하세요.');
@@ -179,8 +180,11 @@ export function raiseTo90(svt: Servant, r: RosterEntry, fouDefault: number): { l
  * (실제 계정과 대조하면 재림한 서번트는 대개 그 단계의 상한까지, 재림하지 않은 서번트는 대개 Lv1이다.)
  * 예장은 종류별 보유 여부만 있어 1장으로 보고, 코스트 상한은 들어 있지 않다.
  */
-function importChaldea(json: any, servants: Servant[], ces: BondCE[], boards: ClassBoard[]): LoginImport {
-  const user = json.users[json.curUserKey ?? 0] ?? json.users[0];
+function importChaldea(json: any, servants: Servant[], ces: BondCE[], boards: ClassBoard[], region?: string): LoginImport {
+  const cur = json.users[json.curUserKey ?? 0] ?? json.users[0];
+  // 지금 쓰는 계정이 다른 서버 것이면, 백업 안에서 이 서버의 계정을 찾아 쓴다
+  const same = (u: any) => !region || !u?.region || String(u.region).toUpperCase() === region;
+  const user = same(cur) ? cur : json.users.find((u: any) => u?.region && same(u)) ?? cur;
   const roster: Roster = {};
   let count = 0;
   for (const svt of servants) {

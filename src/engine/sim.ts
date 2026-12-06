@@ -10,7 +10,7 @@ const CARD_NP: Record<string, number> = { arts: 3, buster: 0, quick: 1 };
 const isCardTrait = (id: number) => id >= 4001 && id <= 4008;
 const NP_CARD_TRAIT = 4007;
 
-interface Buff { t: string; val: number; turn: number; count: number; d: BuffDef }
+interface Buff { t: string; val: number; turn: number; count: number; d: BuffDef; /** 적의 패시브(브레이크로 모습이 바뀌면 새 모습의 것으로 갈린다) */ pv?: boolean }
 interface Actor {
   cfg: ActorCfg; gauge: number; buffs: Buff[]; cd: number[]; fired: boolean;
   /** 영구수면 등으로 더는 행동할 수 없다 */
@@ -130,7 +130,7 @@ function cloneState(s: State): State {
 }
 
 /** 적이 처음부터 가지고 있는 패시브 버프 */
-const passiveBuffs = (def: EnemyDef): Buff[] => (def.passive ?? []).map((p) => ({ t: p.t, val: p.val, turn: p.turn, count: p.count, d: { t: p.t, cs: p.cs, co: p.co } }));
+const passiveBuffs = (def: EnemyDef): Buff[] => (def.passive ?? []).map((p) => ({ t: p.t, val: p.val, turn: p.turn, count: p.count, d: { t: p.t, cs: p.cs, co: p.co }, pv: true }));
 
 /** 이 웨이브에서 적이 동시에 설 수 있는 자리 수(보통 3, 일부 퀘스트는 6) */
 const fieldSize = (s: State) => s.quest.waveSize?.[s.wave] ?? 3;
@@ -293,9 +293,9 @@ function defenderBuffApplies(b: Buff, attTraits: number[], card: string): boolea
   return !other.length || other.some((x) => attTraits.includes(x));
 }
 
-interface Mods { card: number; atk: number; power: number; np: number; gain: number; add: number }
+interface Mods { card: number; atk: number; power: number; np: number; gain: number; add: number; /** 적의 특수 내성(대미지에 따로 곱해진다) */ sdef: number }
 function mods(att: Actor, e: Enemy, card: string, pierceDef = false): Mods {
-  const m: Mods = { card: 0, atk: 0, power: 0, np: 0, gain: 0, add: 0 };
+  const m: Mods = { card: 0, atk: 0, power: 0, np: 0, gain: 0, add: 0, sdef: 0 };
   const rates = att.buffs.filter((b) => b.t === 'buffRate');
   const aT = actorTraits(att), eT = enemyTraits(e);
   const ignoreDef = pierceDef || att.buffs.some((b) => b.t === 'pierceDefence');
@@ -337,6 +337,9 @@ function mods(att: Actor, e: Enemy, card: string, pierceDef = false): Mods {
     else if (b.t === 'subSelfdamage') m.add -= b.val;
     else if (b.t === 'addSelfdamage') m.add += b.val;
     else if (b.t === 'downDefencecommandall') m.card += v;
+    else if (b.t === 'upDefencecommandall') m.card -= v;
+    else if (b.t === 'upSpecialdefence') m.sdef += v;
+    else if (b.t === 'downSpecialdefence') m.sdef -= v;
   }
   return m;
 }
@@ -396,13 +399,16 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
       const m = mods(a, e, np.card, fn.t === 'damageNpPierce');
       const svt = a.cfg.svt;
       const classAtk = (s.rel.classAttack[svt.cls] ?? 1000) / 1000;
-      const affinity = (s.rel.classRelation[svt.cls]?.[e.def.cls] ?? 1000) / 1000;
+      // 적의 패시브가 클래스 상성을 덮어쓰면 그 배율을 쓴다(f: 무조건, m: 원래 상성이 더 클 때만)
+      const baseRel = s.rel.classRelation[svt.cls]?.[e.def.cls] ?? 1000;
+      const ov = e.def.rel?.[svt.cls];
+      const affinity = (ov ? (ov[1] === 'f' ? ov[0] : Math.min(baseRel, ov[0])) : baseRel) / 1000;
       const attr = (s.rel.attribute[svt.attr]?.[e.def.attr] ?? 1000) / 1000;
       // 무적 상태의 적에게는 대미지가 들어가지 않는다(오베론 보구에 맞은 적은 그 턴 동안 무적)
       const blocked = !pierce && e.buffs.some((b) => b.t === 'invincible' || (b.t === 'avoidance' && !sureHit));
       const dmg = blocked ? 0 : Math.max(0, Math.floor(
         a.cfg.atk * ((sv.Value ?? 0) / 1000) * CARD_DMG[np.card] * Math.max(0, 1 + m.card) * classAtk * affinity * attr * 0.23 *
-        Math.max(0, 1 + m.atk) * Math.max(0.001, 1 + m.power + m.np) * superEffective(fn, sv, e, a) * s.roll,
+        Math.max(0, 1 + m.atk) * Math.max(0.001, 1 + m.power + m.np) * Math.max(0, 1 - m.sdef) * superEffective(fn, sv, e, a) * s.roll,
       ) + m.add);
       // NP 회수: 히트별 계산, 적을 쓰러뜨린 히트부터 오버킬 1.5배
       let hp = e.dead ? 0 : e.bars[0];
@@ -415,14 +421,19 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
         refund += hp <= 0 ? Math.floor(Math.floor(perHit) * 1.5) : Math.floor(perHit);
       });
       if (!e.dead) {
-        const before = e.bars[0];
+        const before = e.bars[0], name = e.def.name;
         let kill = false;
         if (dmg >= before) {
           e.bars.shift();
           if (!e.summoned) s.broken++;
           if (!e.bars.length) { e.dead = true; kill = true; if (!e.summoned) s.killed++; }
+          else if (e.def.next) {
+            // 브레이크로 다른 적으로 바뀐다: 클래스·속성·특성과 패시브가 새 모습의 것이 된다(걸려 있던 버프·약화는 남는다)
+            e.def = e.def.next;
+            e.buffs = [...e.buffs.filter((b) => !b.pv), ...passiveBuffs(e.def)];
+          }
         } else e.bars[0] -= dmg;
-        entry.hits.push({ enemy: e.def.name, dmg, hp: before, kill });
+        entry.hits.push({ enemy: name, dmg, hp: before, kill });
       }
     }
   }
@@ -515,6 +526,7 @@ function skillCtx(front: ActorCfg[], quest: QuestData, mc: Skill[] | null | unde
       for (const x of e.traits) cur.enemyTraits.add(x);
       for (const p of e.passive ?? []) { if (p.t === 'invincible' || p.t === 'avoidance') cur.evasive = true; if (p.t === 'addIndividuality') cur.enemyTraits.add(p.val); }
       for (const c of e.call ?? []) scan(c);
+      if (e.next) scan(e.next);
     };
     for (const w of quest.waves) for (const e of w) scan(e);
     for (const w of quest.waveCalls ?? []) for (const e of w) scan(e);
@@ -1149,7 +1161,9 @@ export function npSupplyOk(front: ActorCfg[], quest: QuestData, maxTurns: number
     quest.waves.forEach((w, i) => {
       need += w.reduce((m, e) => Math.max(m, e.bars.length), 0);
       const tds: number[] = [];
-      const scan = (e: EnemyDef) => { tds.push(e.tdRate); for (const c of e.call ?? []) scan(c); };
+      // 브레이크로 모습이 바뀌는 적은 그중 가장 높은 NP 획득 보정으로 본다(상한 계산이므로)
+      const tdOf = (e: EnemyDef): number => Math.max(e.tdRate, e.next ? tdOf(e.next) : 0);
+      const scan = (e: EnemyDef) => { tds.push(tdOf(e)); for (const c of e.call ?? []) scan(c); };
       for (const e of w) scan(e);
       for (const e of quest.waveCalls?.[i] ?? []) scan(e);
       tds.sort((a, b) => b - a);

@@ -116,7 +116,13 @@ export function namuQuery(longName: string): string {
 }
 
 // 적 패시브 중 시뮬레이터가 읽는 것: 방어력 증감, 보구 대미지 내성 증감, 고정 대미지 컷·추가, 회피·무적
-const ENEMY_PASSIVE = new Set(['upDefence', 'downDefence', 'downDefenceNpdamage', 'upDefenceNpdamage', 'subSelfdamage', 'addSelfdamage', 'avoidance', 'invincible']);
+const ENEMY_PASSIVE = new Set(['upDefence', 'downDefence', 'downDefenceNpdamage', 'upDefenceNpdamage', 'subSelfdamage', 'addSelfdamage', 'avoidance', 'invincible', 'upSpecialdefence', 'downSpecialdefence', 'upDefencecommandall', 'downDefencecommandall']);
+
+const CLS_KO: Record<string, string> = {
+  saber: '세이버', archer: '아처', lancer: '랜서', rider: '라이더', caster: '캐스터', assassin: '어새신', berserker: '버서커',
+  shielder: '실더', ruler: '룰러', avenger: '어벤저', alterEgo: '얼터에고', moonCancer: '문캔서', foreigner: '포리너', pretender: '프리텐더',
+};
+const clsKo = (c: string) => CLS_KO[c] ?? c;
 
 const API = 'https://api.atlasacademy.io';
 
@@ -330,16 +336,31 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
     for (const e of st.enemies) byNpc.set(e.npcId, e);
     const toDef = (e: any): EnemyDef => {
       const bars = [e.hp];
+      // 브레이크하면 다음 게이지의 적으로 교체된다: 클래스·속성·특성·패시브가 달라질 수 있다
+      const forms: any[] = [];
       for (const id of e.enemyScript?.shift || []) {
         const n = byNpc.get(id);
         if (!n) continue;
         // 다음 게이지의 AI가 조건 없이 전투를 끝내면, 앞 게이지를 깎는 순간(브레이크) 전투가 끝난다
         if ((scanAi(ais?.svt[n.ai?.aiId], 'svt').end ?? 9) <= 1) { cutNote.push(`${names[e.svt.id] || e.name}의 게이지를 ${bars.length}줄 깎으면 전투가 끝나는 기믹이 있어 남은 게이지는 깎지 않아도 됩니다(같은 웨이브의 다른 적과 뒤 웨이브도 쓰러뜨릴 필요가 없지만, 계산은 쓰러뜨리는 것으로 합니다)`); break; }
         bars.push(n.hp);
+        forms.push(n);
       }
+      const def = formDef(e, bars);
+      const key = (d: EnemyDef) => JSON.stringify([d.name, d.cls, d.attr, d.traits, d.tdRate, d.rarity, d.passive, d.rel]);
+      const rest = forms.map((n, i) => formDef(n, bars.slice(i + 1)));
+      if (rest.some((d) => key(d) !== key(def))) {
+        let cur = def;
+        for (const d of rest) { cur.next = d; cur = d; }
+      }
+      return def;
+    };
+    /** 게이지 하나의 적(브레이크 전후의 한 모습)을 옮긴다 */
+    const formDef = (e: any, bars: number[]): EnemyDef => {
       // 적의 패시브: 특성 부여는 특성 목록에 합치고, 받는 대미지에 영향을 주는 버프는 따로 옮긴다
       const traits: number[] = (e.traits || []).map((t: any) => t.id);
       const passive: NonNullable<EnemyDef['passive']> = [];
+      const rel: NonNullable<EnemyDef['rel']> = {};
       const idsOf = (l: any[] | undefined) => (l || []).map((t: any) => t.id);
       for (const p of [...(e.classPassive?.classPassive || []), ...(e.classPassive?.addPassive || [])]) {
         for (const fn of p.functions || []) {
@@ -348,6 +369,14 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
           if ((sv.Rate ?? 1000) < 1000) continue;
           for (const b of fn.buffs || []) {
             if (b.type === 'addIndividuality') { if (sv.Value) traits.push(sv.Value); continue; }
+            // 클래스 상성 덮어쓰기: 이 적이 맞을 때의 것(defSide)만 옮긴다. 공격 쪽 클래스 → 이 적의 클래스에 대한 배율
+            if (b.type === 'overwriteClassRelation') {
+              for (const [atk, row] of Object.entries<any>(b.script?.relationId?.defSide || {})) {
+                const cell = row?.[e.svt.className];
+                if (cell?.damageRate !== undefined) rel[atk] = [cell.damageRate, cell.type === 'overwriteForce' ? 'f' : 'm'];
+              }
+              continue;
+            }
             if (!ENEMY_PASSIVE.has(b.type)) continue;
             passive.push({ t: b.type, val: sv.Value ?? 0, turn: sv.Turn ?? -1, count: sv.Count ?? -1, cs: idsOf(b.ckSelfIndv), co: idsOf(b.ckOpIndv) });
           }
@@ -357,6 +386,7 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
         name: names[e.svt.id] || e.name, cls: e.svt.className, attr: e.svt.attribute,
         traits, bars, tdRate: e.serverMod?.tdRate ?? 1000, deckId: e.deckId,
         rarity: e.svt.rarity, passive: passive.length ? passive : undefined,
+        ...(Object.keys(rel).length ? { rel } : {}),
       };
     };
     // 증원(call 덱): 적 AI가 필드에 빈자리가 있을 때 불러낸다. 소환 목록은 적 개별(enemyScript.call) 또는 웨이브 공통(stage.call).
@@ -367,7 +397,7 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
       if (e.deck !== 'enemy') continue;
       const def = toDef(e);
       const call = callDefs(e.enemyScript?.call);
-      if (call.length) def.call = call;
+      if (call.length) for (let d: EnemyDef | undefined = def; d; d = d.next) d.call = call;
       wave.push(def);
     }
     const stageCall = callDefs(st.call);
@@ -404,6 +434,31 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
       warnings.push(`${st.wave}웨이브의 적은 빈자리가 생기면 증원을 계속 소환합니다. 소환하는 적까지 같은 턴에 쓰러뜨려야 웨이브가 끝납니다.`);
     }
     if (wave.some((e) => e.bars.length > 1)) warnings.push(`${st.wave}웨이브에 브레이크 게이지를 가진 적이 있습니다.`);
+    if (wave.some((e) => e.rel)) warnings.push(`${st.wave}웨이브의 ${wave.filter((e) => e.rel).map((e) => e.name).join(', ')}은(는) 클래스 상성을 바꾸는 패시브를 가지고 있어, 일반 상성표가 아니라 그 패시브의 배율로 계산합니다.`);
+    // 브레이크가 아니라 스킬·기믹으로 다른 적과 교체되는 경우(change·skillShift·transform 덱): 언제 바뀌는지 알 수 없다
+    const swaps = new Set<string>();
+    for (const e of st.enemies) {
+      const sc = e.enemyScript || {};
+      const ids: number[] = [...(sc.change || []), ...(sc.skillShift || []), ...(sc.missionTargetSkillShift || [])];
+      if (e.deck !== 'enemy' && e.deck !== 'shift') continue;
+      for (const n of ids.map((id) => byNpc.get(id)).filter(Boolean)) {
+        if (n.svt.className !== e.svt.className || n.svt.attribute !== e.svt.attribute) swaps.add(`${names[e.svt.id] || e.name}(${clsKo(e.svt.className)}) → ${names[n.svt.id] || n.name}(${clsKo(n.svt.className)})`);
+      }
+    }
+    const tf = st.enemies.filter((e: any) => e.deck === 'transform').map((e: any) => `${names[e.svt.id] || e.svt.name || e.name}(${clsKo(e.svt.className)})`);
+    if (swaps.size || tf.length) {
+      warnings.push(`${st.wave}웨이브에는 브레이크가 아닌 기믹(스킬·변신)으로 적이 다른 모습으로 바뀌는 연출이 있습니다${swaps.size ? `: ${[...swaps].join(', ')}` : ''}${tf.length ? `${swaps.size ? ' /' : ':'} 변신 후 ${[...new Set(tf)].join(', ')}` : ''}. 바뀌는 시점을 알 수 없어 처음 모습의 클래스·속성으로 계산하므로 실제 상성이 다를 수 있습니다.`);
+    }
+    if (st.enemies.some((e: any) => (e.deck === 'enemy' || e.deck === 'shift') && [...(e.classPassive?.classPassive || []), ...(e.classPassive?.addPassive || [])].some((p: any) => (p.functions || []).some((fn: any) => (fn.buffs || []).some((b: any) => b.type === 'overwriteSubattribute'))))) {
+      warnings.push(`${st.wave}웨이브에는 전투 중 속성(천·지·인 등)이 바뀌는 적이 있습니다. 어느 속성이 될지 정해져 있지 않아 원래 속성으로 계산합니다.`);
+    }
+    for (const e of wave) {
+      const chain: EnemyDef[] = [];
+      for (let d: EnemyDef | undefined = e; d; d = d.next) chain.push(d);
+      if (chain.some((d) => d.cls !== e.cls || d.name !== e.name)) {
+        warnings.push(`${st.wave}웨이브의 ${e.name}은(는) 브레이크할 때마다 다른 적으로 바뀝니다: ${chain.map((d) => d.name).join(' → ')}. 게이지마다 바뀐 클래스·속성·특성으로 계산합니다.`);
+      }
+    }
     if (wave.length) {
       const size = st.enemyFieldPosCount || 3;
       waves.push(wave); waveCalls.push(stageCall); waveSize.push(size); waveNoEntry.push(st.NoEntryIds || []);

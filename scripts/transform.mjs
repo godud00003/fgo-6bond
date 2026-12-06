@@ -15,7 +15,55 @@ export const SOURCES = {
   'KR_basic_event.json': 'export/KR/basic_event.json',
   'JP_basic_event.json': 'export/JP/basic_event.json',
 };
+/** 일본 서버용 원본 파일. 한국 서버에 없는 "오픈 전 이벤트"는 필요 없으므로 이벤트 목록은 받지 않는다. */
+export const SOURCES_JP = {
+  'JP_nice_servant.json': 'export/JP/nice_servant.json',
+  'JP_nice_war.json': 'export/JP/nice_war.json',
+  'JP_basic_svt.json': 'export/JP/basic_svt.json',
+  'JP_nice_equip.json': 'export/JP/nice_equip.json',
+  'JP_nice_mystic_code.json': 'export/JP/nice_mystic_code.json',
+  'JP_nice_class_board.json': 'export/JP/nice_class_board.json',
+  'JP_NiceClassRelation.json': 'export/JP/NiceClassRelation.json',
+  'JP_NiceClassAttackRate.json': 'export/JP/NiceClassAttackRate.json',
+  'JP_NiceAttributeRelation.json': 'export/JP/NiceAttributeRelation.json',
+};
+/** 서버(KR·JP)별로 받아야 하는 원본 파일 */
+export const sourcesOf = (region) => (region === 'JP' ? SOURCES_JP : SOURCES);
 export const API = 'https://api.atlasacademy.io/';
+
+/**
+ * 한국 서버 원본에서 한국어 이름표를 뽑는다(종류 → id → 이름).
+ * 일본 서버 데이터를 변환할 때 한국 서버에 이미 있는 서번트·스킬·보구·예장·퀘스트의 이름을 한국어로 바꾸는 데 쓴다.
+ */
+export function koNames(files) {
+  const ko = { svt: {}, skill: {}, np: {}, ce: {}, war: {}, spot: {}, quest: {}, sub: {}, mc: {}, board: {} };
+  for (const s of files['KR_basic_svt.json'] || []) ko.svt[s.id] = s.name;
+  for (const s of files['KR_nice_servant.json'] || []) {
+    for (const k of s.skills || []) ko.skill[k.id] = k.name;
+    for (const n of s.noblePhantasms || []) ko.np[n.id] = n.name;
+  }
+  for (const c of files['ce.json'] || []) {
+    if (c.skills.some((sk) => sk.functions.some((f) => f.funcType === 'servantFriendshipUp'))) ko.ce[c.id] = c.name;
+  }
+  for (const w of files['KR_nice_war.json'] || []) {
+    if (w.id >= 8000) continue; // 이벤트는 두 서버의 개최 시기가 달라 겹치지 않는다
+    ko.war[w.id] = [w.name, w.longName];
+    for (const sp of w.spots) {
+      ko.spot[sp.id] = sp.name;
+      for (const q of sp.quests) {
+        ko.quest[q.id] = q.name.trim();
+        const sub = (q.chapterSubStr || '').trim();
+        if (sub) ko.sub[q.id] = sub;
+      }
+    }
+  }
+  for (const m of files['KR_nice_mystic_code.json'] || []) {
+    ko.mc[m.id] = m.name;
+    for (const k of m.skills || []) ko.skill[k.id] = k.name;
+  }
+  for (const b of files['KR_nice_class_board.json'] || []) ko.board[b.id] = b.name;
+  return ko;
+}
 
 /** 턴 종료 시 발동하는 효과가 가리키는 스킬 id 목록(따로 받아야 한다: nice/JP/skill/{id}) */
 export function triggerSkillIds(rawServants) {
@@ -209,10 +257,21 @@ export function makeCompact(triggerSkills) {
 /**
  * raw.files: SOURCES의 내부 이름 → 파싱된 JSON, raw.triggerSkills: 스킬 id → 스킬 JSON, now: 기준 시각(초).
  * raw.upcoming: [{ event: upcomingEvents()의 항목, wars: 그 이벤트의 일본 서버 워 JSON 목록 }] (없어도 된다).
+ * raw.region: 'KR'(기본) 또는 'JP'. raw.ko: koNames()의 결과(일본 서버 데이터의 이름을 한국어로 바꿀 때만 준다).
  * 반환: { servants, ces, wars, mcs, boards, names, rel }
  */
 export function transform(raw, now) {
-  const { ids, compactFn, compactSkill, compactNp } = makeCompact(raw.triggerSkills);
+  const base = makeCompact(raw.triggerSkills);
+  const { ids, compactFn } = base;
+  const JP = raw.region === 'JP';
+  // 서버별 원본 파일 이름
+  const F = JP
+    ? { svt: 'JP_nice_servant.json', war: 'JP_nice_war.json', basic: 'JP_basic_svt.json', ce: 'JP_nice_equip.json', mc: 'JP_nice_mystic_code.json', board: 'JP_nice_class_board.json' }
+    : { svt: 'KR_nice_servant.json', war: 'KR_nice_war.json', basic: 'KR_basic_svt.json', ce: 'ce.json', mc: 'KR_nice_mystic_code.json', board: 'KR_nice_class_board.json' };
+  /** 한국어 이름이 있으면 그것을, 없으면 원래 이름을 쓴다 */
+  const ko = (kind, id, name) => raw.ko?.[kind]?.[id] ?? name;
+  const compactSkill = (k, levels) => { const o = base.compactSkill(k, levels); o.name = ko('skill', k.id, o.name); return o; };
+  const compactNp = (n) => { const o = base.compactNp(n); o.name = ko('np', n.id, o.name); return o; };
 
   // ---------- 서번트 ----------
 
@@ -240,7 +299,7 @@ export function transform(raw, now) {
 
   const best = (list) => list.reduce((a, b) => (b.priority > a.priority || (b.priority === a.priority && b.id > a.id) ? b : a));
 
-  const rawServants = raw.files['KR_nice_servant.json'];
+  const rawServants = raw.files[F.svt];
   const servants = [];
   for (const s of rawServants) {
     if (!(s.type === 'normal' || s.type === 'heroine') || s.collectionNo <= 0) continue;
@@ -271,7 +330,7 @@ export function transform(raw, now) {
     }
     const g = s.atkGrowth;
     servants.push({
-      id: s.id, no: s.collectionNo, name: s.name, cls: s.className, rarity: s.rarity, cost: s.cost,
+      id: s.id, no: s.collectionNo, name: ko('svt', s.id, s.name), cls: s.className, rarity: s.rarity, cost: s.cost,
       attr: s.attribute, traits: allTraits(s, 4), asc: traitsByStage(s),
       atk: { 1: g[0], max: g[s.lvMax - 1], 100: g[99], 120: g[119] },
       // 레벨별 ATK(1~120). 레벨만 아는 데이터(Chaldea 백업)에서 정확한 ATK를 구하는 데 쓴다.
@@ -285,7 +344,7 @@ export function transform(raw, now) {
   // ---------- 인연 예장 ----------
   const SUPPORT_PCT = { 910: [30, 150] }; // 칼데아 티타임: 서포트 편성 시 수치(일반, 최대해방)
   const ces = [];
-  for (const c of raw.files['ce.json']) {
+  for (const c of raw.files[F.ce]) {
     const rows = [];
     for (const sk of c.skills) {
       for (const f of sk.functions) {
@@ -301,7 +360,7 @@ export function transform(raw, now) {
     const cond = [...ids(base.f.functvals).map((i) => [i]), ...(base.f.overWriteTvalsList || []).map(ids)];
     const flat = base.sv.AddCount !== undefined;
     ces.push({
-      id: c.id, no: c.collectionNo, name: c.name, rarity: c.rarity, cost: c.cost,
+      id: c.id, no: c.collectionNo, name: ko('ce', c.id, c.name), rarity: c.rarity, cost: c.cost,
       kind: flat ? 'flat' : 'pct',
       val: [flat ? base.sv.AddCount : base.sv.RateCount, flat ? mlb.sv.AddCount : mlb.sv.RateCount],
       cond,
@@ -318,9 +377,9 @@ export function transform(raw, now) {
   // 강화 퀘스트(워 1001 전부)와 막간의 이야기(type friendship: 워 1003과 각 장의 지점에 흩어져 있다)는 따로 모아 워 하나씩으로 만든다.
   // 둘 다 해당 서번트를 편성해야 하므로 그 서번트(개방 조건의 svtGet)의 도감 번호를 함께 담는다.
   const RANKUP_WAR = 1001, INTERLUDE_WAR = 1003;
-  const svtOf = new Map(raw.files['KR_nice_servant.json'].map((s) => [s.id, s]));
+  const svtOf = new Map(rawServants.map((s) => [s.id, s]));
   const relateOf = new Map();
-  for (const s of raw.files['KR_nice_servant.json']) for (const id of s.relateQuestIds || []) relateOf.set(id, s);
+  for (const s of rawServants) for (const id of s.relateQuestIds || []) relateOf.set(id, s);
   const rankups = [], interludes = [];
   const svtQuest = (q, type) => {
     if (!q.phases.length) return;
@@ -328,15 +387,16 @@ export function transform(raw, now) {
     const cond = (t) => svtOf.get(q.releaseConditions?.find((r) => r.type === t)?.targetId);
     const owner = cond('svtGet') ?? cond('svtLimit') ?? relateOf.get(q.id)
       ?? (String(q.id).startsWith('91') ? svtOf.get(Number(String(q.id).slice(2, -2)) * 100) : undefined);
-    const name = q.name.trim();
+    const name = ko('quest', q.id, q.name.trim());
+    const ownerName = owner && ko('svt', owner.id, owner.name);
     const o = {
-      id: q.id, type, name: owner && !name.includes(owner.name) ? `${owner.name} · ${name}` : name, spot: '', chapter: 0, sub: 0, subStr: '',
+      id: q.id, type, name: owner && !name.includes(ownerName) ? `${ownerName} · ${name}` : name, spot: '', chapter: 0, sub: 0, subStr: '',
       phases: q.phases, noBattle: q.phasesNoBattle || [], ap: q.consume, lv: q.recommendLv || '',
     };
     if (owner?.collectionNo > 0) o.svt = owner.collectionNo;
     (type === 'rankup' ? rankups : interludes).push(o);
   };
-  for (const w of raw.files['KR_nice_war.json']) {
+  for (const w of raw.files[F.war]) {
     for (const sp of w.spots) for (const q of sp.quests) {
       if (w.id === RANKUP_WAR) svtQuest(q, 'rankup');
       else if (q.type === 'friendship') svtQuest(q, 'interlude');
@@ -352,8 +412,8 @@ export function transform(raw, now) {
         if (isEvent && !timed) continue;
         if (q.type !== 'main' && q.type !== 'free' && !timed) continue;
         const o = {
-          id: q.id, type: timed ? 'free' : q.type, name: q.name.trim(), spot: sp.name, chapter: q.chapterId || 0,
-          sub: q.chapterSubId || 0, subStr: (q.chapterSubStr || '').trim(), phases: q.phases,
+          id: q.id, type: timed ? 'free' : q.type, name: ko('quest', q.id, q.name.trim()), spot: ko('spot', sp.id, sp.name), chapter: q.chapterId || 0,
+          sub: q.chapterSubId || 0, subStr: ko('sub', q.id, (q.chapterSubStr || '').trim()), phases: q.phases,
           noBattle: q.phasesNoBattle || [], ap: q.consume, lv: q.recommendLv || '',
         };
         if (timed) o.open = [q.openedAt, q.closedAt];
@@ -362,8 +422,9 @@ export function transform(raw, now) {
     }
     if (!quests.length) continue;
     quests.sort((a, b) => a.id - b.id);
-    const longName = w.id === DAILY_WAR ? '칼데아 게이트 요일 퀘스트' : isEvent ? `이벤트 ${(w.longName || w.name).replace(/\n/g, ' ')}` : w.longName.replace(/\n/g, ' ');
-    wars.push({ id: w.id, name: w.name, longName, quests });
+    const [wName, wLong] = ko('war', w.id, [w.name, w.longName]);
+    const longName = w.id === DAILY_WAR ? '칼데아 게이트 요일 퀘스트' : isEvent ? `이벤트 ${(wLong || wName).replace(/\n/g, ' ')}` : wLong.replace(/\n/g, ' ');
+    wars.push({ id: w.id, name: wName, longName, quests });
   }
   // 한국 서버에 아직 열리지 않은 다음 이벤트: 후보 중 반복해서 돌 수 있는 퀘스트가 있는 첫 이벤트 하나만 넣는다.
   // 한국어 데이터가 없으므로 이름은 일본어 그대로다. 기간은 담지 않는다(한국에 열리면 한국 데이터의 것으로 바뀐다).
@@ -390,14 +451,14 @@ export function transform(raw, now) {
   // ---------- 마술예장 ----------
   // 보구 대미지나 NP에 영향을 주는 스킬이 하나라도 있는 예장만 남긴다
   const mcs = [];
-  for (const m of raw.files['KR_nice_mystic_code.json']) {
+  for (const m of raw.files[F.mc]) {
     const skills = m.skills.map((k) => compactSkill(k, 10));
-    if (skills.some((k) => k.fn.length)) mcs.push({ id: m.id, name: m.name, skills, face: m.extraAssets?.item?.male || '' });
+    if (skills.some((k) => k.fn.length)) mcs.push({ id: m.id, name: ko('mc', m.id, m.name), skills, face: m.extraAssets?.item?.male || '' });
   }
 
   // ---------- 이름, 상성 ----------
   const names = {};
-  for (const s of raw.files['KR_basic_svt.json']) names[s.id] = s.name;
+  for (const s of raw.files[F.basic]) names[s.id] = ko('svt', s.id, s.name);
 
   const rel = {
     classRelation: raw.files['JP_NiceClassRelation.json'],
@@ -409,7 +470,7 @@ export function transform(raw, now) {
   // 보구 대미지에 닿는 칸만 남긴다: 카드 위력 UP(버스터 b·아츠 a·퀵 q), 보구 위력 UP(np). 값은 천분율.
   const CARD_KIND = { 4001: 'a', 4002: 'b', 4003: 'q' };
   const boards = [];
-  for (const bd of raw.files['KR_nice_class_board.json'] || []) {
+  for (const bd of raw.files[F.board] || []) {
     const sq = {};
     for (const q of bd.squares) {
       const f = q.targetSkill?.functions?.[0], bf = f?.buffs?.[0];
@@ -418,7 +479,7 @@ export function transform(raw, now) {
       const kind = bf.type === 'upNpdamage' ? 'np' : bf.type === 'upCommandatk' ? CARD_KIND[bf.ckSelfIndv?.[0]?.id] : undefined;
       if (kind && val) sq[q.id] = [kind, val];
     }
-    boards.push({ id: bd.id, name: bd.name, cls: bd.classes.map((c) => c.className), sq });
+    boards.push({ id: bd.id, name: ko('board', bd.id, bd.name), cls: bd.classes.map((c) => c.className), sq });
   }
 
   return { servants, ces, wars, mcs, boards, names, rel };

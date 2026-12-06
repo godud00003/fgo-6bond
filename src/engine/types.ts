@@ -108,6 +108,16 @@ export interface EnemyDef {
   passive?: { t: string; val: number; turn: number; count: number; cs?: number[]; co?: number[] }[];
   /** 이 적이 살아 있는 동안 빈자리에 불러내는 증원(순서대로, 반복 소환) */
   call?: EnemyDef[];
+  /**
+   * 맨 앞 게이지를 깎으면(브레이크) 바뀌는 모습. 게이지마다 다른 적으로 교체되어 클래스·속성·특성·패시브가 달라질 때만 들어 있다.
+   * bars는 그 시점부터 남은 게이지다.
+   */
+  next?: EnemyDef;
+  /**
+   * 이 적이 받는 대미지의 클래스 상성을 덮어쓰는 패시브: 공격 쪽 클래스 → [배율(천분율), 방식].
+   * 방식 f는 무조건 그 배율, m은 원래 상성이 그보다 클 때만 그 배율로 낮춘다(약점만 지운다).
+   */
+  rel?: Record<string, [number, 'f' | 'm']>;
 }
 /** 퀘스트가 지정한 서포트(NPC): 프렌드 대신 반드시 이 서번트를 데려가야 한다. 예장은 없는 것으로 본다. */
 export interface NpcSupport {

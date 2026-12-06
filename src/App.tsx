@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 // 인라인 워커: 파일을 직접 열어도(file://) 동작하도록 워커 코드를 번들 안에 넣는다
 import SearchWorker from './worker.ts?worker&inline';
 import UpdateWorker from './update.worker.ts?worker&inline';
-import { DATA_FMT, latestKr, loadCached, saveCached, type Dataset } from './update.ts';
+import { DATA_FMT, REGION_KO, latestVer, loadCached, saveCached, type Dataset, type Region } from './update.ts';
 import { fetchQuest, namuQuery, resolveQuest, type Candidate } from './engine/quest.ts';
 import type { CEStock, CorePart, PartyResult, PoolEntry, SearchOutput, Settings } from './engine/search.ts';
-import type { BondCE, MysticCode, QuestData, Rel, Servant, War } from './engine/types.ts';
+import type { BondCE, EnemyDef, MysticCode,QuestData, Rel, Servant, War } from './engine/types.ts';
 
 type Data = Dataset;
 import { boardScore, importLogin, raiseTo90, type Roster, type RosterEntry, type Stock } from './engine/importLogin.ts';
@@ -38,7 +38,13 @@ const CLASS_KO: Record<string, string> = {
   moonCancer: '문캔서', foreigner: '포리너', pretender: '프리텐더', beast: '비스트',
 };
 const ATTR_KO: Record<string, string> = { human: '인', sky: '천', earth: '지', star: '성', beast: '수' };
-const ROLE_KO = { dealer: '딜러', support: '서포터', filler: '인연' } as const;
+/** 브레이크할 때마다 바뀌는 적의 뒤 모습들(바뀌지 않으면 빈 목록) */
+function formsAfter(e: EnemyDef): EnemyDef[] {
+  const out: EnemyDef[] = [];
+  for (let d = e.next; d; d = d.next) out.push(d);
+  return out;
+}
+const ROLE_KO ={ dealer: '딜러', support: '서포터', filler: '인연' } as const;
 
 function usePersist<T>(key: string, init: T): [T, (v: T | ((p: T) => T)) => void] {
   const [val, setVal] = useState<T>(() => {
@@ -52,45 +58,57 @@ function usePersist<T>(key: string, init: T): [T, (v: T | ((p: T) => T)) => void
   return [val, setVal];
 }
 
+/** 한국 서버와 일본 서버는 게임 데이터도, 저장하는 내 정보(보유 서번트·인연 예장·조건)도 따로 쓴다. */
 export default function App() {
+  const [region, setRegion] = usePersist<Region>('fgo-bond.region', 'KR');
+  const r: Region = region === 'JP' ? 'JP' : 'KR';
+  // key: 서버를 바꾸면 화면 전체를 새로 만들어 그 서버의 저장 내용을 읽는다
+  return <RegionApp key={r} region={r} setRegion={setRegion} />;
+}
+
+function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Region) => void }) {
+  // 저장 키: 한국 서버는 예전부터 쓰던 이름 그대로, 일본 서버는 따로
+  const ns = region === 'KR' ? 'fgo-bond' : 'fgo-bond.jp';
   const [data, setData] = useState<Data | null>(null);
   const [upd, setUpd] = useState('');
   const updating = useRef(false);
   const [error, setError] = useState('');
   const [tab, setTab] = useState<'party' | 'roster' | 'ce'>('party');
-  const [roster, setRoster] = usePersist<Roster>('fgo-bond.roster', {});
-  const [stock, setStock] = usePersist<Stock>('fgo-bond.stock', {});
-  const [prefs, setPrefs] = usePersist<Prefs>('fgo-bond.prefs', DEFAULT_PREFS);
+  const [roster, setRoster] = usePersist<Roster>(`${ns}.roster`, {});
+  const [stock, setStock] = usePersist<Stock>(`${ns}.stock`, {});
+  const [prefs, setPrefs] = usePersist<Prefs>(`${ns}.prefs`, DEFAULT_PREFS);
 
   useEffect(() => {
     // 단일 HTML 배포본에는 게임 데이터가 파일 안에 들어 있다
-    const embedded = (window as unknown as { __FGO_DATA__?: Data }).__FGO_DATA__;
-    const get = (f: string) => fetch(`${import.meta.env.BASE_URL}data/${f}`).then((r) => {
+    const win = window as unknown as { __FGO_DATA__?: Data; __FGO_DATA_JP__?: Data };
+    const embedded = region === 'KR' ? win.__FGO_DATA__ : win.__FGO_DATA_JP__;
+    const dir = region === 'KR' ? 'data/' : 'data/jp/';
+    const get = (f: string) => fetch(`${import.meta.env.BASE_URL}${dir}${f}`).then((r) => {
       if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`);
       return r.json();
     });
     const base: Promise<Data> = embedded ? Promise.resolve(embedded)
-      : Promise.all(['servants.json', 'ces.json', 'wars.json', 'names.json', 'rel.json', 'mcs.json', 'boards.json', 'meta.json'].map(get))
-        .then(([servants, ces, wars, names, rel, mcs, boards, meta]) => ({ servants, ces, wars, names, rel, mcs, boards, meta }));
+      : Promise.all(['servants.json', 'ces.json', 'wars.json', 'names.json', 'rel.json', 'mcs.json', 'boards.json', 'meta.json', ...(region === 'JP' ? ['ko.json'] : [])].map(get))
+        .then(([servants, ces, wars, names, rel, mcs, boards, meta, ko]) => ({ servants, ces, wars, names, rel, mcs, boards, meta, ...(ko ? { ko } : {}) }));
     base.then(async (b) => {
-      if (!b.meta) b.meta = { kr: { hash: '', timestamp: 0 }, builtAt: 0 };
+      if (!b.meta?.ver) b.meta = { ver: { hash: '', timestamp: 0 }, builtAt: 0 };
       // 이전에 이 브라우저에서 받아 둔 더 새로운 데이터가 있으면 그것을 쓴다
-      const cached = await loadCached();
+      const cached = await loadCached(region);
       // 예전 형식(오픈 전 이벤트 없음 등)으로 저장된 데이터는 쓰지 않는다
-      const cur = cached && cached.meta.fmt === DATA_FMT && cached.meta.kr.timestamp > b.meta.kr.timestamp ? cached : b;
+      const cur = cached && cached.meta.fmt === DATA_FMT && cached.meta.ver.timestamp > b.meta.ver.timestamp ? { ...cached, ko: b.ko ?? cached.ko } : b;
       setData(cur);
       if (prefs.autoUpdate ?? true) void checkUpdate(cur, false);
     }).catch((e) => setError(String(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** 새 한국 서버 데이터가 있으면 받아서 바꾼다. manual: 사용자가 직접 누른 경우(결과를 항상 알려 준다) */
+  /** 이 서버의 새 데이터가 있으면 받아서 바꾼다. manual: 사용자가 직접 누른 경우(결과를 항상 알려 준다) */
   const checkUpdate = async (cur: Data, manual: boolean) => {
     if (updating.current) return;
     try {
       if (manual) setUpd('새 데이터가 있는지 확인하는 중…');
-      const kr = await latestKr();
-      if (kr.timestamp <= cur.meta.kr.timestamp) { setUpd(manual ? '이미 최신 데이터입니다.' : ''); return; }
+      const ver = await latestVer(region);
+      if (ver.timestamp <= cur.meta.ver.timestamp) { setUpd(manual ? '이미 최신 데이터입니다.' : ''); return; }
     } catch {
       setUpd(manual ? '확인하지 못했습니다. 인터넷 연결을 확인하세요.' : '');
       return;
@@ -102,20 +120,20 @@ export default function App() {
       if (ev.data.type === 'progress') { setUpd(`새 게임 데이터로 업데이트하는 중 — ${ev.data.text}`); return; }
       if (ev.data.type === 'done') {
         const ds: Data = ev.data.dataset;
-        await saveCached(ds);
+        await saveCached(region, ds);
         setData(ds);
         setUpd(`새 게임 데이터로 업데이트했습니다 (서번트 ${ds.servants.length}기).`);
       } else setUpd(`업데이트하지 못했습니다: ${ev.data.message}`);
       updating.current = false;
       w.terminate();
     };
-    w.postMessage(0);
+    w.postMessage({ region, ko: cur.ko });
   };
 
   /** 게임 로그인 데이터를 읽어 보유 서번트·인연 예장·코스트 상한을 한 번에 채운다(브라우저 안에서만 처리) */
   const onLogin = async (f: File): Promise<string> => {
     if (!data) return '';
-    const r = importLogin(await f.text(), data.servants, data.ces, data.boards);
+    const r = importLogin(await f.text(), data.servants, data.ces, data.boards, region);
     setRoster(r.roster);
     setStock(r.stock);
     setPrefs((p) => ({ ...p, poolMode: 'owned', costCap: r.costCap ?? p.costCap, ...(r.score ? { score: 'own' as const, scoreOwn: r.score } : {}) }));
@@ -129,25 +147,32 @@ export default function App() {
   return (
     <div className="app">
       <header>
-        <h1>FGO 인연 파티 최적화</h1>
-        <p className="muted">한국 서버 기준 · 인연 예장을 끼고도 클리어되는 파티 중 인연 포인트가 가장 많은 구성을 찾습니다.</p>
+        <h1>
+          FGO 인연 파티 최적화
+          <span className="region" role="group" aria-label="게임 서버">
+            <button className={region === 'KR' ? 'on' : ''} onClick={() => setRegion('KR')}>한그오</button>
+            <button className={region === 'JP' ? 'on' : ''} onClick={() => setRegion('JP')}>일그오</button>
+          </span>
+        </h1>
+        <p className="muted">{REGION_KO[region]} 서버 기준 · 인연 예장을 끼고도 클리어되는 파티 중 인연 포인트가 가장 많은 구성을 찾습니다.</p>
         <p className="muted small dataline">
-          게임 데이터: {data.meta.kr.timestamp ? new Date(data.meta.kr.timestamp * 1000).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) : '알 수 없음'} 기준
+          게임 데이터: {data.meta.ver.timestamp ? new Date(data.meta.ver.timestamp * 1000).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) : '알 수 없음'} 기준
           <button onClick={() => void checkUpdate(data, true)}>업데이트 확인</button>
           <label className="check"><input type="checkbox" checked={prefs.autoUpdate ?? true} onChange={(e) => setPrefs((p) => ({ ...p, autoUpdate: e.target.checked }))} /> 열 때마다 자동 업데이트</label>
           {upd && <b>{upd}</b>}
         </p>
+        {region === 'JP' && <p className="muted small">일그오의 내 서번트·인연 예장·조건은 한그오와 따로 저장됩니다. 한국 서버에 아직 없는 서번트·스킬·퀘스트는 이름이 일본어로 나옵니다.</p>}
         <nav>
           <button className={tab === 'party' ? 'on' : ''} onClick={() => setTab('party')}>파티 추천</button>
           <button className={tab === 'roster' ? 'on' : ''} onClick={() => setTab('roster')}>내 서번트 ({owned})</button>
           <button className={tab === 'ce' ? 'on' : ''} onClick={() => setTab('ce')}>인연 예장</button>
         </nav>
       </header>
-      <div hidden={tab !== 'party'}><PartyTab data={data} roster={roster} stock={stock} prefs={prefs} setPrefs={setPrefs} /></div>
-      {tab === 'roster' && <RosterTab data={data} roster={roster} setRoster={setRoster} onLogin={onLogin} />}
+      <div hidden={tab !== 'party'}><PartyTab region={region} data={data} roster={roster} stock={stock} prefs={prefs} setPrefs={setPrefs} /></div>
+      {tab === 'roster' && <RosterTab region={region} data={data} roster={roster} setRoster={setRoster} onLogin={onLogin} />}
       {tab === 'ce' && <CETab data={data} stock={stock} setStock={setStock} />}
       <footer className="muted">
-        게임 데이터: Atlas Academy (서번트·예장·퀘스트는 한국 서버, 적 구성은 같은 퀘스트의 일본 서버 데이터).
+        게임 데이터: Atlas Academy ({region === 'KR' ? '서번트·예장·퀘스트는 한국 서버, 적 구성은 같은 퀘스트의 일본 서버 데이터' : '일본 서버'}).
         클리어 판정은 보구만 계산하는 근사치이며 실제 전투와 다를 수 있습니다.
       </footer>
     </div>
@@ -198,8 +223,8 @@ function suggestTurns(q: QuestData): number {
   }, 0);
 }
 
-function PartyTab({ data, roster, stock, prefs, setPrefs }: {
-  data: Data; roster: Roster; stock: Stock; prefs: Prefs; setPrefs: (v: Prefs | ((p: Prefs) => Prefs)) => void;
+function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
+  region: Region; data: Data; roster: Roster; stock: Stock; prefs: Prefs; setPrefs: (v: Prefs | ((p: Prefs) => Prefs)) => void;
 }) {
   const [query, setQuery] = useState('2부 6장 4절 2번째 배틀');
   const [cands, setCands] = useState<Candidate[]>([]);
@@ -329,6 +354,7 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
                 {wave.map((e, k) => (
                   <span key={k} className={`enemy cls-${e.cls}`} title={e.deckId > (quest.waveSize?.[i] ?? 3) ? '먼저 나온 적이 쓰러진 다음 턴에 등장' : undefined}>
                     <b>{e.deckId > (quest.waveSize?.[i] ?? 3) ? '대기: ' : ''}{e.name}</b> {CLASS_KO[e.cls] ?? e.cls}·{ATTR_KO[e.attr] ?? e.attr}
+                    {formsAfter(e).map((d, j) => <span key={j}> → <b>{d.name}</b> {CLASS_KO[d.cls] ?? d.cls}·{ATTR_KO[d.attr] ?? d.attr}</span>)}
                     <span className="hp">{e.bars.map((h) => h.toLocaleString()).join(' / ')}</span>
                   </span>
                 ))}
@@ -362,7 +388,7 @@ function PartyTab({ data, roster, stock, prefs, setPrefs }: {
         <div className="grid">
           <label>서번트 풀
             <select value={prefs.poolMode} onChange={(e) => set('poolMode', e.target.value as Prefs['poolMode'])}>
-              <option value="all">한국 서버 전체 서번트</option>
+              <option value="all">{REGION_KO[region]} 서버 전체 서번트</option>
               <option value="owned">내 보유 서번트만 ({ownedCount}기)</option>
             </select>
           </label>
@@ -687,8 +713,8 @@ function Result({ r, rank, base, wait, raise }: { r: PartyResult; rank: number; 
 
 const NEW_ENTRY: RosterEntry = { owned: true, npLv: 1, lv: 'max', skillLv: 10, bondMax: false, bond15: false };
 
-function RosterTab({ data, roster, setRoster, onLogin }: {
-  data: Data; roster: Roster; setRoster: (v: Roster | ((p: Roster) => Roster)) => void; onLogin: (f: File) => Promise<string>;
+function RosterTab({ region, data, roster, setRoster, onLogin }: {
+  region: Region; data: Data; roster: Roster; setRoster: (v: Roster | ((p: Roster) => Roster)) => void; onLogin: (f: File) => Promise<string>;
 }) {
   const loginFile = useRef<HTMLInputElement>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -707,7 +733,7 @@ function RosterTab({ data, roster, setRoster, onLogin }: {
   const exportJson = () => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(roster)], { type: 'application/json' }));
-    a.download = 'fgo-bond-roster.json';
+    a.download = region === 'KR' ? 'fgo-bond-roster.json' : 'fgo-bond-roster-jp.json';
     a.click();
   };
   const importJson = async (f: File) => {
@@ -722,7 +748,7 @@ function RosterTab({ data, roster, setRoster, onLogin }: {
           <button className="primary" onClick={() => loginFile.current?.click()}>계정 데이터 가져오기</button>
           <input ref={loginFile} type="file" accept=".txt,.json,application/json,text/plain" hidden
             onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void doLogin(f); }} />
-          <span className="muted small">게임 로그인 응답 파일(예: fgo_login_kr.txt)이나 Chaldea 앱의 백업 파일(chaldea-userdata-….json)을 고르면 보유 서번트, 레벨·보구·스킬·어펜드, 인연 레벨, 인연 예장이 한 번에 채워집니다. 파일은 이 브라우저 안에서만 읽고, 기존 등록 내용은 덮어씁니다. Chaldea 백업에는 레벨과 코스트 상한이 없어서 레벨은 재림 단계로 추정합니다.</span>
+          <span className="muted small">{REGION_KO[region]} 서버 계정의 게임 로그인 응답 파일이나 Chaldea 앱의 백업 파일(chaldea-userdata-….json)을 고르면 보유 서번트, 레벨·보구·스킬·어펜드, 인연 레벨, 인연 예장이 한 번에 채워집니다. 파일은 이 브라우저 안에서만 읽고, 기존 등록 내용은 덮어씁니다. Chaldea 백업에는 레벨과 코스트 상한이 없어서 레벨은 재림 단계로 추정합니다.</span>
         </div>
         {msg && <p className={msg.ok ? 'ok' : 'error'}>{msg.text}</p>}
         <div className="row">
