@@ -2,7 +2,7 @@
 // 평타 대미지, 적의 행동(피격 NP, 디버프, 사망), 적 패시브·내성, 오버차지는 다루지 않는다.
 // 평타로 얻는 NP는 계산하지 않고, 옵션(cardNp)으로 준 가정치만 더한다.
 // 후열: 전열이 퇴장(보구의 즉사 효과)하거나 오더 체인지를 쓰면 후열 선두가 들어온다.
-import type { ActorCfg, BuffDef, ClassScore, EnemyDef, Fn, Op, QuestData, Rel, Servant, SimResult, Skill, Sv, TurnLog } from './types.ts';
+import type { ActorCfg, BuffDef, ClassScore, EnemyDef, Fn, NP, Op, QuestData, Rel, Servant, SimResult, Skill, Sv, TurnLog } from './types.ts';
 
 const CARD_TRAIT: Record<string, number> = { arts: 4001, buster: 4002, quick: 4003 };
 const CARD_DMG: Record<string, number> = { arts: 1, buster: 1.5, quick: 0.8 };
@@ -372,6 +372,15 @@ function superEffective(fn: Fn, sv: Sv, e: Enemy, att: Actor): number {
 
 const CONSUMED = new Set(['upCommandall', 'upAtk', 'upDamage', 'upNpdamage', 'upDropnp', 'addDamage', 'buffRate', 'upChagetd', 'upDamageIndividuality', 'upDamageIndividualityActiveonly']);
 
+/**
+ * 오버차지 추가 대미지: 첫 공격과 대상이 같은 뒤따르는 damageNp(진궁·아라쉬·비마).
+ * 따로 한 번 더 때리는 것이 아니라 첫 공격의 배율에 더해진다(히트 수와 NP 회수는 한 번분).
+ */
+function bonusDamageFns(np: NP): Fn[] {
+  const dmg = np.fn.filter((f) => f.t.startsWith('damageNp'));
+  return dmg.slice(1).filter((f) => f.t === 'damageNp' && f.tg === dmg[0].tg);
+}
+
 /** chain: 이번 턴에 앞서 쏜 보구의 수. 보구를 이어 쏘면 뒤의 것일수록 오버차지가 1단계씩 오른다. */
 function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   const np = a.cfg.svt.np!;
@@ -387,7 +396,10 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   // 공격보다 먼저 즉사가 걸릴 수 있는 적(니토크리스 등): 즉사하면 공격을 맞지 않아 NP가 회수되지 않는다.
   // 즉사는 확률이라 처치는 대미지로만 판정하고, NP 회수는 즉사한 것으로 보고 세지 않는다(둘 다 불리한 쪽).
   const doomed = new Set<Enemy>();
+  const bonus = bonusDamageFns(np);
+  let extra = bonus.reduce((n, f) => n + (svAt(f, a.cfg.npLv - 1, oc).Value ?? 0), 0);
   for (const fn of np.fn) {
+    if (bonus.includes(fn)) continue;
     if (fn.t === 'instantDeath') {
       if ((svAt(fn, a.cfg.npLv - 1, oc).Rate ?? 0) <= 0) continue;
       const hit = fn.tg === 'enemyAll' ? s.field : (() => { const e = pickEnemy(s); return e ? [e] : []; })();
@@ -407,6 +419,8 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
     if (!fn.t.startsWith('damageNp')) { applyFn(s, a, fn, a.cfg.npLv - 1, a, oc); continue; }
     const sv = svAt(fn, a.cfg.npLv - 1, oc);
     if (!sv.Value) continue; // 오버차지 단계가 올라야 생기는 추가 공격
+    const value = sv.Value + extra;
+    extra = 0;
     const targets = fn.tg === 'enemyAll' ? s.field.slice() : (() => { const e = pickEnemy(s); return e ? [e] : []; })();
     for (const e of targets) {
       const m = mods(a, e, np.card, fn.t === 'damageNpPierce');
@@ -420,7 +434,7 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
       // 무적 상태의 적에게는 대미지가 들어가지 않는다(오베론 보구에 맞은 적은 그 턴 동안 무적)
       const blocked = !pierce && e.buffs.some((b) => b.t === 'invincible' || (b.t === 'avoidance' && !sureHit));
       const dmg = blocked ? 0 : Math.max(0, Math.floor(
-        a.cfg.atk * ((sv.Value ?? 0) / 1000) * CARD_DMG[np.card] * Math.max(0, 1 + m.card) * classAtk * affinity * attr * 0.23 *
+        a.cfg.atk * (value / 1000) * CARD_DMG[np.card] * Math.max(0, 1 + m.card) * classAtk * affinity * attr * 0.23 *
         Math.max(0, 1 + m.atk) * Math.max(0.001, 1 + m.power + m.np) * Math.max(0, 1 - m.sdef) * superEffective(fn, sv, e, a) * s.roll,
       ) + m.add);
       // NP 회수: 히트별 계산, 적을 쓰러뜨린 히트부터 오버킬 1.5배
@@ -1269,7 +1283,7 @@ function npSupplyBy(front: ActorCfg[], q: { td3: number; td1: number }, T: numbe
     }
     for (const b of gainBuffs) if (!b.self || b.self === c) gain += b.v;
     const aoe = np.fn.some((f) => f.t.startsWith('damageNp') && f.tg === 'enemyAll');
-    const shots = np.fn.filter((f) => f.t.startsWith('damageNp')).length;
+    const shots = np.fn.filter((f) => f.t.startsWith('damageNp')).length - bonusDamageFns(np).length;
     const refund = np.gain * CARD_NP[np.card] * (1 + card) * (1 + gain) * 1.5 * np.dist.length * shots * ((aoe ? q.td3 : q.td1) / 1000);
     if (refund >= 10000) return true; // 쏠 때마다 다시 찬다
     const b0 = base.get(c)!;
