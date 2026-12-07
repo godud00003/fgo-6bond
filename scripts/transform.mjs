@@ -153,8 +153,14 @@ export function makeCompact(triggerSkills) {
     return o;
   }
 
-  function compactFn(f, levels) {
+  function compactFn(f, levels, np = false) {
     if (f.funcTargetTeam === 'enemy') return null; // 적이 사용할 때만 적용되는 효과
+    // 적 즉사: 보구에서만 옮긴다(즉사한 적은 뒤따르는 공격을 맞지 않아 NP가 회수되지 않는다)
+    if (f.funcType === 'instantDeath' && np && /^enemy/.test(f.funcTargetType)) {
+      const o = { t: 'instantDeath', tg: f.funcTargetType, sv: { Rate: f.svals[0]?.Rate ?? 0 } };
+      if (f.functvals?.length) o.tv = ids(f.functvals);
+      return o;
+    }
     const isDamage = DAMAGE.has(f.funcType);
     let buffs;
     if (f.funcType === 'addState' || f.funcType === 'addStateShort') {
@@ -239,7 +245,9 @@ export function makeCompact(triggerSkills) {
 
   /** 보구 1개를 앱용으로 변환한다. */
   function compactNp(n) {
-    const fn = n.functions.map((f) => compactFn(f, 5)).filter(Boolean);
+    const all = n.functions.map((f) => compactFn(f, 5, true)).filter(Boolean);
+    // 즉사는 그 뒤에 공격이 이어질 때만 남긴다(공격 뒤의 즉사는 NP 회수와 무관하다)
+    const fn = all.filter((f, i) => f.t !== 'instantDeath' || all.slice(i + 1).some((x) => DAMAGE.has(x.t)));
     const dmgFn = fn.find((f) => DAMAGE.has(f.t));
     const np = {
       name: n.name, card: { 1: 'arts', 2: 'buster', 3: 'quick' }[n.card] || n.card, gain: n.npGain.np[0], dist: n.npDistribution, fn,

@@ -371,7 +371,7 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
         forms.push(n);
       }
       const def = formDef(e, bars);
-      const key = (d: EnemyDef) => JSON.stringify([d.name, d.cls, d.attr, d.traits, d.tdRate, d.rarity, d.passive, d.rel]);
+      const key = (d: EnemyDef) => JSON.stringify([d.name, d.cls, d.attr, d.traits, d.tdRate, d.deathRate, d.rarity, d.passive, d.rel]);
       const rest = forms.map((n, i) => formDef(n, bars.slice(i + 1)));
       if (rest.some((d) => key(d) !== key(def))) {
         let cur = def;
@@ -408,7 +408,7 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
       }
       return {
         name: names[e.svt.id] || e.name, cls: e.svt.className, attr: e.svt.attribute,
-        traits, bars, tdRate: e.serverMod?.tdRate ?? 1000, deckId: e.deckId,
+        traits, bars, tdRate: e.serverMod?.tdRate ?? 1000, deckId: e.deckId, deathRate: e.deathRate,
         rarity: e.svt.rarity, passive: passive.length ? passive : undefined,
         ...(Object.keys(rel).length ? { rel } : {}),
       };

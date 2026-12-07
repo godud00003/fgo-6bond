@@ -102,6 +102,8 @@ export interface MysticCode { id: number; name: string; skills: Skill[]; /** 아
 
 export interface EnemyDef {
   name: string; cls: string; attr: string; traits: number[]; bars: number[]; tdRate: number; deckId: number;
+  /** 즉사 내성을 뺀 즉사 성공 배율(천분율). 0이면 즉사하지 않는다. 예전에 받은 퀘스트 데이터에는 없을 수 있다(즉사할 수 있는 것으로 본다). */
+  deathRate?: number;
   /** 레어도(레어도 특공 판정용) */
   rarity?: number;
   /** 전투 시작부터 걸려 있는 패시브 중 받는 대미지에 영향을 주는 것(방어력, 대미지 컷, 회피 등) */

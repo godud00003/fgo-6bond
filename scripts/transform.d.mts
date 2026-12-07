@@ -12,7 +12,7 @@ export function triggerSkillIds(rawServants: unknown[]): number[];
 export function upcomingEvents(files: Record<string, unknown>, max?: number): { id: number; name: string; warIds: number[]; est: number }[];
 /** 스킬·보구 변환기(원본 Atlas JSON → 앱 형식). 반환값의 형식은 src/engine/types.ts 의 Skill·NP·Fn 과 같다. */
 export function makeCompact(triggerSkills?: Record<number, unknown>): {
-  compactFn(f: unknown, levels: number): unknown;
+  compactFn(f: unknown, levels: number, np?: boolean): unknown;
   compactSkill(k: unknown, levels: number): unknown;
   compactNp(n: unknown): unknown;
 };

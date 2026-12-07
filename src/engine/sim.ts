@@ -384,7 +384,20 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   const leaving: Actor[] = []; // 이 보구로 퇴장하는 아군
   const pierce = a.buffs.some((b) => b.t === 'pierceInvincible');
   const sureHit = a.buffs.some((b) => b.t === 'breakAvoidance');
+  // 공격보다 먼저 즉사가 걸릴 수 있는 적(니토크리스 등): 즉사하면 공격을 맞지 않아 NP가 회수되지 않는다.
+  // 즉사는 확률이라 처치는 대미지로만 판정하고, NP 회수는 즉사한 것으로 보고 세지 않는다(둘 다 불리한 쪽).
+  const doomed = new Set<Enemy>();
   for (const fn of np.fn) {
+    if (fn.t === 'instantDeath') {
+      if ((svAt(fn, a.cfg.npLv - 1, oc).Rate ?? 0) <= 0) continue;
+      const hit = fn.tg === 'enemyAll' ? s.field : (() => { const e = pickEnemy(s); return e ? [e] : []; })();
+      for (const e of hit) {
+        if (e.dead || (e.def.deathRate ?? 1000) <= 0) continue;
+        if (fn.tv?.length && !fn.tv.some((t) => enemyTraits(e).includes(t))) continue;
+        doomed.add(e);
+      }
+      continue;
+    }
     if (fn.t === 'forceInstantDeath') {
       // 자신이 죽거나(아라쉬 등), 선두의 다른 아군 1기를 제물로 쓴다(진궁). 영구수면 상태의 아군은 제물이 될 수 없다.
       const victim = fn.tg === 'self' ? a : s.actors.find((x) => x !== a && !x.disabled);
@@ -418,7 +431,7 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
         const hd = i === np.dist.length - 1 ? dmg - dealt : Math.floor((dmg * d) / 100);
         dealt += hd;
         hp -= hd;
-        refund += hp <= 0 ? Math.floor(Math.floor(perHit) * 1.5) : Math.floor(perHit);
+        if (!doomed.has(e)) refund += hp <= 0 ? Math.floor(Math.floor(perHit) * 1.5) : Math.floor(perHit);
       });
       if (!e.dead) {
         const before = e.bars[0], name = e.def.name;
@@ -439,6 +452,7 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   }
   a.gauge = Math.min(npCap(a), a.gauge + refund);
   entry.refund = refund;
+  if (log && doomed.size && np.dmg) (log.events ??= []).push(`${nameOf(a)}: 즉사가 걸릴 수 있는 적 ${doomed.size}기에게서는 NP 회수를 세지 않음`);
   // 횟수제 버프는 공격할 때만 줄어든다(대미지 없는 보구는 그대로 둔다)
   if (np.dmg) for (const b of a.buffs) if (b.count > 0 && CONSUMED.has(b.t)) b.count--;
   a.buffs = a.buffs.filter((b) => b.count !== 0);
