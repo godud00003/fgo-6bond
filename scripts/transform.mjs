@@ -31,6 +31,12 @@ export const SOURCES_JP = {
 export const sourcesOf = (region) => (region === 'JP' ? SOURCES_JP : SOURCES);
 export const API = 'https://api.atlasacademy.io/';
 
+/** 메인 인터루드(상설이 된 이벤트 스토리) 워들이 달려 있는 폴더 워 */
+export const MAIN_INTERLUDE_WAR = 1004;
+/** 메인 인터루드 워의 제목: 이벤트 이름에서 "메인 인터루드" 머리말을 뗀 것(워 이름은 "크리스마스2019" 같은 내부 표기인 경우가 있다) */
+export const mainInterludeTitle = (w) => (w.eventName || w.longName || w.name).replace(/\s+/g, ' ')
+  .replace(/^(메인\s*인터루드|メイン・インタールード)\s*/, '').trim();
+
 /**
  * 한국 서버 원본에서 한국어 이름표를 뽑는다(종류 → id → 이름).
  * 일본 서버 데이터를 변환할 때 한국 서버에 이미 있는 서번트·스킬·보구·예장·퀘스트의 이름을 한국어로 바꾸는 데 쓴다.
@@ -46,8 +52,10 @@ export function koNames(files) {
     if (c.skills.some((sk) => sk.functions.some((f) => f.funcType === 'servantFriendshipUp'))) ko.ce[c.id] = c.name;
   }
   for (const w of files['KR_nice_war.json'] || []) {
-    if (w.id >= 8000) continue; // 이벤트는 두 서버의 개최 시기가 달라 겹치지 않는다
-    ko.war[w.id] = [w.name, w.longName];
+    // 이벤트는 두 서버의 개최 시기가 달라 겹치지 않는다. 메인 인터루드는 상설이라 양쪽에 같은 id로 있다.
+    const mi = w.parentWarId === MAIN_INTERLUDE_WAR;
+    if (w.id >= 8000 && !mi) continue;
+    ko.war[w.id] = [w.name, mi ? mainInterludeTitle(w) : w.longName];
     for (const sp of w.spots) {
       ko.spot[sp.id] = sp.name;
       for (const q of sp.quests) {
@@ -404,17 +412,34 @@ export function transform(raw, now) {
     if (owner?.collectionNo > 0) o.svt = owner.collectionNo;
     (type === 'rankup' ? rankups : interludes).push(o);
   };
+  // 메인 인터루드의 퀘스트 하나. 스토리·1회성 퀘스트는 메인 퀘스트로, 반복 퀘스트는 프리 퀘스트로 넣는다.
+  // 전투가 없는 퀘스트(오오쿠의 빈 방 수백 개 등)와 설정용 더미(AP 999)는 뺀다.
+  // 장·절 번호가 데이터에 없어서 이름 머리의 "제n절/막"을 절 번호로 쓴다.
+  const miQuest = (q, sp) => {
+    const noBattle = q.phasesNoBattle || [];
+    if (!(q.closedAt > nowSec) || q.consume >= 999 || !q.phases.some((p) => !noBattle.includes(p))) return null;
+    const repeat = q.afterClear === 'repeatLast';
+    const full = ko('quest', q.id, q.name.trim());
+    const m = repeat ? null : full.match(/^((?:제|第)\s*(\d+)\s*[절막節幕])[\s・·]*(.*)$/);
+    return {
+      id: q.id, type: repeat ? 'free' : 'main', name: m ? m[3] : full, spot: ko('spot', sp.id, sp.name), chapter: 0,
+      sub: m ? Number(m[2]) : 0, subStr: m ? m[1].replace(/\s+/g, '') : '', phases: q.phases,
+      noBattle, ap: q.consume, lv: q.recommendLv || '', open: [q.openedAt, q.closedAt],
+    };
+  };
   for (const w of raw.files[F.war]) {
     for (const sp of w.spots) for (const q of sp.quests) {
       if (w.id === RANKUP_WAR) svtQuest(q, 'rankup');
       else if (q.type === 'friendship') svtQuest(q, 'interlude');
     }
+    const isMI = w.parentWarId === MAIN_INTERLUDE_WAR;
     // 이벤트 워(8000번대 이상): 반복해서 돌 수 있는 퀘스트만 넣는다
-    const isEvent = w.id >= 8000;
-    if (w.id >= 1000 && w.id !== DAILY_WAR && !isEvent) continue;
+    const isEvent = w.id >= 8000 && !isMI;
+    if (w.id >= 1000 && w.id !== DAILY_WAR && !isEvent && !isMI) continue;
     const quests = [];
     for (const sp of w.spots) {
       for (const q of sp.quests) {
+        if (isMI) { const o = miQuest(q, sp); if (o) quests.push(o); continue; }
         // 요일·이벤트 퀘스트는 아직 닫히지 않은 것만 넣고 프리 퀘스트로 취급한다. 열리는 기간을 함께 담아 앱에서 지금 열린 것만 보여 준다.
         const timed = (w.id === DAILY_WAR || (isEvent && q.afterClear === 'repeatLast')) && q.closedAt > nowSec && q.phases.length > 0;
         if (isEvent && !timed) continue;
@@ -430,8 +455,8 @@ export function transform(raw, now) {
     }
     if (!quests.length) continue;
     quests.sort((a, b) => a.id - b.id);
-    const [wName, wLong] = ko('war', w.id, [w.name, w.longName]);
-    const longName = w.id === DAILY_WAR ? '칼데아 게이트 요일 퀘스트' : isEvent ? `이벤트 ${(wLong || wName).replace(/\n/g, ' ')}` : wLong.replace(/\n/g, ' ');
+    const [wName, wLong] = ko('war', w.id, [w.name, isMI ? mainInterludeTitle(w) : w.longName]);
+    const longName = w.id === DAILY_WAR ? '칼데아 게이트 요일 퀘스트' : isMI ? `메인 인터루드 ${wLong}` : isEvent ? `이벤트 ${(wLong || wName).replace(/\n/g, ' ')}` : wLong.replace(/\n/g, ' ');
     wars.push({ id: w.id, name: wName, longName, quests });
   }
   // 한국 서버에 아직 열리지 않은 다음 이벤트: 후보 중 반복해서 돌 수 있는 퀘스트가 있는 첫 이벤트 하나만 넣는다.

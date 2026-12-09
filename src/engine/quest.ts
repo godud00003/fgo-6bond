@@ -14,8 +14,14 @@ const PART_CHAPTER: Record<string, number> = {
 const ALIASES: [RegExp, number][] = [
   [/올림포스|5장\s*후편/, 306], [/아틀란티스|5장\s*전편/, 305], [/헤이안쿄/, 307], [/퉁구스카/, 309],
   [/트라움/, 310], [/오딜\s*콜/, 401], [/페이퍼\s*문/, 402], [/이드/, 403], [/아키타입/, 404],
-  [/강화\s*퀘|강퀘/, 1001], [/막간|인연\s*퀘|인터루드|영기\s*해방/, 1003],
+  [/강화\s*퀘|강퀘/, 1001], [/막간|인연\s*퀘|(?<!메인\s*)인터루드|영기\s*해방/, 1003],
+  // 메인 인터루드(상설이 된 이벤트 스토리)
+  [/명계/, 8354], [/세라프|seraph|ccc/i, 9088], [/퉁구스카/, 9135], [/오오쿠/, 9136],
+  [/허수|이매지너리/, 9145], [/두바이/, 9189],
 ];
+
+const MAIN_INTERLUDE = /메인\s*인터루드/;
+const isMainInterlude = (w: War) => w.longName.startsWith('메인 인터루드 ');
 
 const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase();
 const PUNCT = /[-–—~·・,<>《》〈〉()[\]]/g;
@@ -29,7 +35,8 @@ function battles(war: War, quests: QuestRef[]): Candidate[] {
     // 이벤트 퀘스트는 데이터에 먼저 들어와 있으면 열리기 전이라도 보여 준다.
     if (q.open && (now >= q.open[1] || (now < q.open[0] && war.id < 8000))) continue;
     const early = !!q.open && now < q.open[0];
-    const key = q.type === 'main' ? `${q.chapter}-${q.sub}` : `q${q.id}`;
+    // 절 번호가 없는 메인 퀘스트(메인 인터루드의 번외 퀘스트 등)는 퀘스트마다 따로 센다
+    const key = q.type === 'main' && q.sub ? `${q.chapter}-${q.sub}` : `q${q.id}`;
     for (const phase of q.phases) {
       if (q.noBattle.includes(phase)) continue;
       const n = (perSection.get(key) ?? 0) + 1;
@@ -66,11 +73,17 @@ export function resolveQuest(query: string, wars: War[]): Resolved {
     }
   }
   const nq = norm(q);
+  // "메인 인터루드": 뒤에 붙은 말이 제목에 맞는 것만, 없으면 메인 인터루드 전부
+  if (!warIds.length && MAIN_INTERLUDE.test(q)) {
+    const mi = wars.filter(isMainInterlude), rest = norm(q.replace(MAIN_INTERLUDE, ''));
+    const named = rest ? mi.filter((w) => longNameHit(w, rest)) : [];
+    warIds = (named.length ? named : mi).map((w) => w.id);
+  }
   if (!warIds.length) {
     warIds = wars.filter((w) => longNameHit(w, nq)).map((w) => w.id);
   }
   const scope = warIds.length ? wars.filter((w) => warIds.includes(w.id)) : wars;
-  const section = q.match(/(\d+)\s*절/);
+  const section = q.match(/(\d+)\s*[절막]/);
   const battle = q.match(/(\d+)\s*번째|(\d+)\s*(?:배틀|전투)|(?:배틀|전투)\s*(\d+)/);
   const battleNo = battle ? Number(battle[1] ?? battle[2] ?? battle[3]) : 0;
   const wantFree = /프리/.test(q);
@@ -89,7 +102,7 @@ export function resolveQuest(query: string, wars: War[]): Resolved {
     // 문장부호는 검색어와 퀘스트명 양쪽에서 지운다("칼데아 게이트-종화 수집 극급" ↔ "종화 수집<살・창 편>《극급》")
     const plain = (s: string) => norm(s.replace(PUNCT, ''));
     const words = q.replace(PUNCT, ' ').split(/\s+/).map(norm)
-      .filter((w) => w && !/^(\d+(\.\d+)?부|\d+(\.\d+)?장|프리|퀘스트|배틀|전투|\d+번째|칼데아|게이트|요일|강화|강퀘|막간의?|이야기|인연퀘(스트)?|인연|인터루드|오픈|전|다음|이벤트|미개방)$/.test(w));
+      .filter((w) => w && !/^(\d+(\.\d+)?부|\d+(\.\d+)?장|프리|퀘스트|배틀|전투|\d+번째|칼데아|게이트|요일|강화|강퀘|막간의?|이야기|인연퀘(스트)?|인연|메인|인터루드|오픈|전|다음|이벤트|미개방)$/.test(w));
     const stripped = words.filter((w) => !scope.some((s) => warIds.includes(s.id) && longNameHit(s, w)));
     if (stripped.length) {
       const hit = cands.filter((c) => stripped.every((w) => plain(c.quest.name + c.quest.spot).includes(w)));
@@ -104,7 +117,7 @@ export function resolveQuest(query: string, wars: War[]): Resolved {
 }
 
 function longNameHit(w: War, nq: string): boolean {
-  const parts = w.longName.split(/[\s/・]+/).map(norm).filter((p) => p.length >= 2 && !/^lostbelt|^no\.\d|^제\d특이점$|^퀘스트$/.test(p));
+  const parts = w.longName.split(/[\s/・]+/).map(norm).filter((p) => p.length >= 2 && !/^lostbelt|^no\.\d|^제\d특이점$|^퀘스트$|^메인$|^인터루드$/.test(p));
   return parts.some((p) => nq.includes(p) || (nq.length >= 2 && p.includes(nq)));
 }
 

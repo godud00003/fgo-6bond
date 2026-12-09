@@ -9,8 +9,8 @@ export type Region = 'KR' | 'JP';
 export const REGION_KO: Record<Region, string> = { KR: '한국', JP: '일본' };
 /** ver: 그 서버 데이터의 Atlas 버전 */
 export interface Meta { ver: { hash: string; timestamp: number }; builtAt: number; /** 브라우저에 저장한 데이터의 형식 번호 */ fmt?: number }
-/** 저장 데이터 형식. 변환 결과에 담는 내용이 늘면 올린다(예전 형식으로 저장된 데이터는 쓰지 않는다). 2: 오픈 전 이벤트, 3: 서버별 저장 */
-export const DATA_FMT = 4;
+/** 저장 데이터 형식. 변환 결과에 담는 내용이 늘면 올린다(예전 형식으로 저장된 데이터는 쓰지 않는다). 2: 오픈 전 이벤트, 3: 서버별 저장, 5: 메인 인터루드 */
+export const DATA_FMT = 5;
 export interface Dataset {
   servants: Servant[]; ces: BondCE[]; wars: War[]; names: Record<string, string>; rel: Rel; mcs: MysticCode[]; boards: ClassBoard[]; meta: Meta;
   /** 일본 서버 데이터에만 있다: 한국 서버에 이미 있는 것의 한국어 이름표(브라우저에서 데이터를 새로 받을 때 다시 쓴다) */
