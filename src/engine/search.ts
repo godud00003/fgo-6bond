@@ -69,7 +69,25 @@ export interface Settings {
    * 이 예장 없이 클리어되는 편성은 끼우지 않고, 안 되는 편성만 끼운 조건으로 다시 계산한다(인연 예장 칸과 코스트를 차지하므로).
    */
   eventCe?: { np: number; power: number; count: number; cost: number } | null;
+  /**
+   * 인연 예장 대신 끼우는 이벤트 예장의 등급별 장수. 효과와 ATK는 0으로 보고 예장 칸과 코스트만 차지한다.
+   * 남는 칸에는 인연 예장을 넣는다. 전부 0이면 모든 칸을 인연 예장으로 채운다. eventCe와는 별개의 칸이다.
+   */
+  plainCe?: { r3: number; r4: number; r5: number } | null;
 }
+/** 등급별 예장 코스트 */
+const CE_COST = { 3: 5, 4: 9, 5: 12 } as const;
+/** 효과 없이 칸과 코스트만 차지하는 이벤트 예장 목록(코스트가 큰 순). 도감 번호는 -(등급)으로 둔다. */
+function plainCes(st: Settings): { ce: BondCE; mlb: boolean }[] {
+  const p = st.plainCe;
+  if (!p) return [];
+  return ([[5, p.r5], [4, p.r4], [3, p.r3]] as const).flatMap(([rarity, n]) => Array.from({ length: n }, () => ({
+    ce: { id: 0, no: -rarity, name: `이벤트 예장 ★${rarity}`, rarity, cost: CE_COST[rarity], kind: 'pct' as const, val: [0, 0] as [number, number], cond: [], sup: null, face: '', atk: 0 },
+    mlb: true,
+  })));
+}
+/** 고정 출전 NPC와 효과 없는 이벤트 예장을 빼고 남는 내 예장 칸 */
+const ceRoom = (quest: QuestData, st: Settings) => 5 - (quest.guests?.length ?? 0) - plainCes(st).length;
 const eventCeOf = (st: Settings) => (st.eventCe && (st.eventCe.np > 0 || st.eventCe.power > 0) && st.eventCe.count > 0 ? st.eventCe : null);
 /** 이벤트 예장을 인연 최적화에 넣기 위한 가짜 예장(인연 효과 0). 도감 번호 -1로 구분한다. */
 export const EVENT_CE_NO = -1;
@@ -197,6 +215,8 @@ function questRules(pool: PoolEntry[], all: Servant[], quest: QuestData, st: Set
     // "게스트로만 출전 가능"한 서번트는 프렌드로도 빌릴 수 없다
     if (ban?.length) st = { ...st, friendBan: all.filter((s) => ban.includes(s.id)).map((s) => s.no) };
   }
+  // 딜러용 이벤트 예장은 남는 예장 칸만큼만 낄 수 있다
+  if (st.eventCe) st = { ...st, eventCe: { ...st.eventCe, count: Math.max(0, Math.min(st.eventCe.count, ceRoom(quest, st))) } };
   return { pool, all, st };
 }
 
@@ -251,7 +271,7 @@ export function findCores(
   // 예장 없이도 클리어되는 편성은 그대로 두고, 안 되는 편성만 이 예장을 낀 조건으로 다시 계산한다.
   // 이벤트 예장을 쓰는 설정이면 주 딜러의 예장 칸은 이벤트 예장 몫이다(인연 예장의 ATK는 더하지 않는다).
   const ev = eventCeOf(st);
-  const atkStock = ev ? null : bestAtkStock(stock);
+  const atkStock = ev || ceRoom(quest, st) <= 0 ? null : bestAtkStock(stock);
   const plusAtk = atkStock ? ceAtkOf(atkStock) : 0;
   const boostOn = plusAtk > 0 || !!ev;
   const allowDup = st.allowDup !== false;
@@ -569,7 +589,7 @@ export function finishSearch(parts: CorePart[], pool: PoolEntry[], all: Servant[
   const allByNo = new Map(all.map((s) => [s.no, s]));
   const mcById = new Map([st.mc, ...(st.mcAuto ?? [])].filter((m): m is MysticCode => !!m).map((m) => [m.id, m]));
   const ev = eventCeOf(st);
-  const atkStock = ev ? null : bestAtkStock(stock);
+  const atkStock = ev || ceRoom(quest, st) <= 0 ? null : bestAtkStock(stock);
   const evCount = (c: Core) => c.lu.filter((x) => x.ev && !x.friend).length;
   const unpack = (c: PackedCore): Core => ({
     own: c.own.map((n) => byNo.get(n)!), friend: c.friend === null ? null : allByNo.get(c.friend)!, friendRole: c.friendRole, roles: new Map(c.roles), sim: c.sim,
@@ -646,6 +666,11 @@ export function finishSearch(parts: CorePart[], pool: PoolEntry[], all: Servant[
       ? `필수 포함 서번트가 서번트 풀에 없습니다: ${missing.join(', ')}. 보유 서번트만 쓰는 중이라면 "내 서번트"에 등록되어 있는지 확인하세요.`
       : `클리어되는 조합은 있지만, 필수 포함 서번트를 모두 넣으면 자리(내 서번트 5기, 고정 출전 NPC 포함${st.mustFront?.length ? ', 전열 3자리' : ''})나 코스트가 모자랍니다.`;
   }
+  const plain = plainCes(st);
+  if (plain.length && !results.length) {
+    if (ceRoom(quest, st) < 0) note = `이벤트 예장 ${plain.length}장을 낄 자리가 없습니다. 고정 출전 NPC는 예장을 바꿀 수 없어 이 퀘스트에서는 ${5 - (quest.guests?.length ?? 0)}장까지 낄 수 있습니다.`;
+    else if (feasible && !note) note = `클리어되는 조합은 있지만, 이벤트 예장 ${plain.length}장(코스트 ${plain.reduce((n, c) => n + c.ce.cost, 0)})을 끼면 코스트나 예장 칸이 모자랍니다. 장수를 줄이거나 등급을 낮춰 보세요.`;
+  }
   if (noOc) note = [note, '오더 체인지를 켰지만 고른 마술예장에 오더 체인지가 없어 쓰지 않았습니다. 마술예장을 자동 선택으로 두거나 전투복·결전용 제복을 고르세요.'].filter(Boolean).join(' ');
   const fail = bestFail as CorePart['bestFail'];
   return { results, simulated, feasible, bestFail: feasible || !fail ? null : { names: fail.names, sim: fail.sim }, note, autoFriendCe, autoMc: parts[0]?.autoMc };
@@ -683,12 +708,13 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
   if (!cores.length) return [];
   const npc = quest.npc;
   const base = quest.bond;
-  const cap = st.costCap - (forced ? forced.ce.cost * nForced : 0);
+  const plain = plainCes(st);       // 효과 없이 칸과 코스트만 차지하는 이벤트 예장
+  const cap = st.costCap - plain.reduce((n, c) => n + c.ce.cost, 0) - (forced ? forced.ce.cost * nForced : 0);
   if (cap < 0) return [];
   const isEv = forced?.ce.no === EVENT_CE_NO;
   const SLOTS = 5;                 // 내 서번트 자리(고정 출전 NPC 포함)
   const nGuests = pool.filter((p) => p.guest).length;
-  const CE_SLOTS = 5 - nGuests - nForced;    // 자유롭게 고를 수 있는 예장 칸(고정 출전 NPC는 예장을 끼지 않는다)
+  const CE_SLOTS = 5 - nGuests - nForced - plain.length;    // 자유롭게 고를 수 있는 예장 칸(고정 출전 NPC는 예장을 끼지 않는다)
   if (CE_SLOTS < 0) return [];
   const pctOf = (s: CEStock) => s.ce.val[s.mlb ? 1 : 0];
   const xVal = forced ? pctOf(forced) : 0;
@@ -917,14 +943,14 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
     else if (!friend && !idle) back.push({ svt: null as unknown as Servant, friend: true, role: 'filler', bond: 0, counted: false });
     const own = [...coreMembers, ...fillers];
     // 반드시 포함하는 예장은 효과를 위에서 이미 더했으므로 목록에만 추가한다
-    const allCes = forced ? [...Array.from({ length: nForced }, () => ({ ce: forced.ce, mlb: forced.mlb })), ...ces] : ces;
+    const allCes = [...(forced ? Array.from({ length: nForced }, () => ({ ce: forced.ce, mlb: forced.mlb })) : []), ...ces, ...plain];
     // 이벤트 예장을 끼는 내 딜러(시뮬레이션한 편성 그대로)
     const evNos = isEv ? b.core.lu.filter((x) => x.ev && !x.friend).map((x) => x.svt.no) : [];
     // 누가 어떤 예장을 끼는지 정한다: 필수 ATK 예장은 지정된 딜러에게, 나머지는 ATK가 높은 것부터 딜러 → 그 외 순으로
     const atkOwner = b.core.own.find((p) => b.core.roles.get(p.svt.no) === 'dealer' && !p.svt.np?.dies && !p.guest) ?? b.core.own.find((p) => !p.guest) ?? b.core.own[0];
     const atkDealer = forced && atkOwner ? atkOwner.svt.no : NaN;
     const ceAtk = (c: { ce: BondCE }) => stock.find((x) => x.ce.no === c.ce.no)?.atk ?? c.ce.atk;
-    const rest = ces.slice().sort((x, y) => ceAtk(y) - ceAtk(x));
+    const rest = [...ces.slice().sort((x, y) => ceAtk(y) - ceAtk(x)), ...plain];
     const ownInOrder = [...front, ...back].filter((m) => m.svt && !m.friend && !m.guest);
     for (const m of ownInOrder) if (forced && (isEv ? evNos.includes(m.svt.no) : m.svt.no === atkDealer)) m.ce = { ce: forced.ce, mlb: forced.mlb };
     for (const m of [...ownInOrder.filter((x) => x.role === 'dealer'), ...ownInOrder.filter((x) => x.role !== 'dealer')]) if (!m.ce && rest.length) m.ce = rest.shift();

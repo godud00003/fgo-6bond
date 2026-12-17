@@ -4,6 +4,7 @@ import SearchWorker from './worker.ts?worker&inline';
 import UpdateWorker from './update.worker.ts?worker&inline';
 import { DATA_FMT, REGION_KO, latestVer, loadCached, saveCached, type Dataset, type Region } from './update.ts';
 import { fetchQuest, namuQuery, resolveQuest, type Candidate } from './engine/quest.ts';
+import { EVENT_CE_NO } from './engine/search.ts';
 import type { CEStock, CorePart, PartyResult, PoolEntry, SearchOutput, Settings } from './engine/search.ts';
 import type { BondCE, EnemyDef, MysticCode,QuestData, Rel, Servant, War } from './engine/types.ts';
 
@@ -13,6 +14,8 @@ import { boardScore, importLogin, raiseTo90, type Roster, type RosterEntry, type
 interface Prefs {
   /** 이벤트 예장(딜러용): 시작 NP(10000 = 100%), 공격 위력 UP(천분율), 가진 장수 */
   evNp?: number; evPower?: number; evCount?: number;
+  /** 인연 예장 대신 끼우는 이벤트 예장의 등급별 장수(효과·ATK 0, 코스트만 계산) */
+  ev3?: number; ev4?: number; ev5?: number;
   poolMode: 'all' | 'owned'; maxTurns: number; costCap: number; roll: number; append2: boolean; append5: boolean; fAppend2: boolean; fAppend5: boolean; fou: number;
   friendCe: string; np5: number; np4: number; np3: number; teapot: number; mc: number; cardNp: number; lv1: boolean; allowDup: boolean; must: number[]; oc: boolean; cs: boolean; npPlan: boolean; autoUpdate: boolean;
   /** 내 서번트를 스킬 레벨 10 / 어펜드 2·5 개방으로 가정하고 계산한다(육성하면 되는 편성 찾기) */
@@ -304,6 +307,8 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
       focus: (prefs.focus ?? []).filter((no) => !(roster[no]?.owned && (roster[no].bondMax || roster[no].bond15))),
       // 이벤트 예장: 5성 예장(코스트 12)으로 본다
       eventCe: (prefs.evNp || prefs.evPower) ? { np: prefs.evNp ?? 0, power: prefs.evPower ?? 0, count: prefs.evCount ?? 1, cost: 12 } : null,
+      // 인연 예장 대신 끼우는 이벤트 예장: 칸과 코스트만 차지한다
+      plainCe: { r3: prefs.ev3 ?? 0, r4: prefs.ev4 ?? 0, r5: prefs.ev5 ?? 0 },
     };
     const req = { pool: buildPool(data, roster, prefs), servants: data.servants, stock: ceStock, quest, rel: data.rel, settings };
     ws.forEach((w, index) => w.postMessage({ type: 'cores', req, shard: { index, count } }));
@@ -434,7 +439,20 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
               <option value={0}>없음 — 확정 클리어</option><option value={500}>5%</option><option value={1000}>10%</option>
             </select>
           </label>
-          <label>이벤트 예장 (딜러가 끼는 차지·특공 예장)
+          <label title="인연 예장 대신 끼울 이벤트 예장(드롭 증가 등)의 장수입니다. 효과와 ATK는 0으로 보고 코스트만 계산합니다(★3 5, ★4 9, ★5 12). 합쳐서 5장까지 고를 수 있고, 남는 칸은 인연 예장으로 채웁니다. 전부 0장이면 모든 칸을 인연 예장으로 자동 계산합니다.">이벤트 예장 (인연 예장 대신, 코스트만 계산)
+            <span className="evrow">
+              {([['ev3', 3], ['ev4', 4], ['ev5', 5]] as const).map(([k, star]) => {
+                const v = prefs[k] ?? 0;
+                const max = 5 - ((prefs.ev3 ?? 0) + (prefs.ev4 ?? 0) + (prefs.ev5 ?? 0) - v);
+                return (
+                  <select key={k} aria-label={`★${star} 이벤트 예장 장수`} value={v} onChange={(e) => set(k, Number(e.target.value))}>
+                    {Array.from({ length: max + 1 }, (_, n) => <option key={n} value={n}>★{star} {n}장</option>)}
+                  </select>
+                );
+              })}
+            </span>
+          </label>
+          <label>딜러용 이벤트 예장 (차지·특공, 위 장수와 별도)
             <span className="evrow">
               <select value={prefs.evNp ?? 0} onChange={(e) => set('evNp', Number(e.target.value))}>
                 <option value={0}>차지 0%</option><option value={3000}>차지 30%</option><option value={5000}>차지 50%</option>
@@ -442,7 +460,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
               <select value={prefs.evPower ?? 0} onChange={(e) => set('evPower', Number(e.target.value))}>
                 <option value={0}>특공 0%</option><option value={1000}>특공 100%</option><option value={2000}>특공 200%</option>
               </select>
-              <select value={prefs.evCount ?? 1} onChange={(e) => set('evCount', Number(e.target.value))} disabled={!prefs.evNp && !prefs.evPower}>
+              <select className="cnt" value={prefs.evCount ?? 1} onChange={(e) => set('evCount', Number(e.target.value))} disabled={!prefs.evNp && !prefs.evPower}>
                 {[1, 2, 3].map((n) => <option key={n} value={n}>{n}장</option>)}
               </select>
             </span>
@@ -540,7 +558,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
           {output.note && <div className="warn"><p>{output.note}</p></div>}
           {!output.results.length && !output.note && (
             <div className="warn">
-              <p>인연 예장만 끼고 {prefs.maxTurns}턴 안에 보구로 정리할 수 있는 조합을 찾지 못했습니다.</p>
+              <p>{prefs.ev3 || prefs.ev4 || prefs.ev5 ? '고른 예장 조건으로' : '인연 예장만 끼고'} {prefs.maxTurns}턴 안에 보구로 정리할 수 있는 조합을 찾지 못했습니다.</p>
               <p className="small">
                 이 계산기는 보구만 계산하고 시작 NP를 주는 예장을 끼지 않는다고 봅니다. 실제로는 평타로 마무리되는 전투도 여기서는 실패로 나옵니다. 시도해 볼 것:
                 {prefs.mc === 0 && ' 마술예장을 자동 선택으로 ·'}
@@ -642,7 +660,7 @@ function Result({ r, rank, base, wait, raise }: { r: PartyResult; rank: number; 
         {m.sub && <b className="sub"> · 교체 투입</b>}{m.swapOut && <b className="sub"> · 오더 체인지로 나감</b>}
       </div>
       {m.svt && !m.friend && !m.guest && <div className="small"><b className={m.counted ? 'bond' : 'muted'}>{m.counted ? `+${m.bond.toLocaleString()}` : '인연 MAX'}</b></div>}
-      <div className={`slotce ${!m.friend && m.ce && ((r.atkCe && m.ce.ce.no === r.atkCe.ce.no) || (r.eventCe && m.ce.ce.no < 0)) ? 'need' : ''}`}>
+      <div className={`slotce ${!m.friend && m.ce && ((r.atkCe && m.ce.ce.no === r.atkCe.ce.no) || (r.eventCe && m.ce.ce.no === EVENT_CE_NO)) ? 'need' : ''}`}>
         {m.ce ? (
           <>
             <Face src={m.ce.ce.face} name={m.ce.ce.name} />

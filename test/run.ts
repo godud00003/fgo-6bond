@@ -35,6 +35,8 @@ const mcs: MysticCode[] = j('mcs.json');
 // 환경 변수: MC=마술예장 id, CARDNP=평타 NP 가정(100 = 1%)
 // NODUP=1 이면 동일 서번트 편성 제외
 // EV=시작NP,특공,장수 이면 딜러용 이벤트 예장 사용(예: EV=5000,2000,1 = 차지 50% · 특공 200% 1장)
+// PLAIN=★3,★4,★5 장수 이면 인연 예장 대신 효과 없는 이벤트 예장을 끼운다(예: PLAIN=0,1,2)
+// COST=코스트 상한(기본 112)
 // MUST=도감번호,도감번호 이면 그 서번트를 반드시 포함
 // MC=auto 마술예장 자동 선택 / MC=예장 id, OC=1 오더 체인지 편성 포함
 // FNP=10000 이면 프렌드가 시작 NP 100% 예장을 낀 것으로 계산
@@ -49,7 +51,7 @@ if (process.env.SCORE) for (const b of j('boards.json') as { cls: string[]; sq: 
   for (const [k, n] of Object.values(b.sq)) v['baq'.indexOf(k) >= 0 ? 'baq'.indexOf(k) : 3] += n;
   for (const c of b.cls) fullScore[c] = v;
 }
-const st = { score: process.env.SCORE ? fullScore : undefined, friendScore: process.env.SCORE ? fullScore : undefined, commandSpell: !!process.env.CS, npPlan: !process.env.NOPLAN, prune: !process.env.NOPRUNE, friendCeAuto: process.env.FCE === 'auto', friendStartNp: Number(process.env.FNP || 0), reload: process.env.NORELOAD ? 0 : 3, eventCe: process.env.EV ? (([np, power, count]) => ({ np, power, count: count || 1, cost: 12 }))(process.env.EV.split(',').map(Number)) : null, must: (process.env.MUST || '').split(',').filter(Boolean).map(Number), focus: (process.env.FOCUS || '').split(',').filter(Boolean).map(Number), allowDup: !process.env.NODUP, lv1, mc: mcs.find((m) => m.id === Number(process.env.MC)) ?? null, mcAuto: process.env.MC === 'auto' ? mcs : undefined, orderChange: !!process.env.OC, cardNp: Number(process.env.CARDNP || 0), maxTurns: Number(process.argv[4] || 3), costCap: 112, roll: 0.9, startNp: 2000, friendCe: null, topN: 5, teapot: 1 };
+const st = { score: process.env.SCORE ? fullScore : undefined, friendScore: process.env.SCORE ? fullScore : undefined, commandSpell: !!process.env.CS, npPlan: !process.env.NOPLAN, prune: !process.env.NOPRUNE, friendCeAuto: process.env.FCE === 'auto', friendStartNp: Number(process.env.FNP || 0), reload: process.env.NORELOAD ? 0 : 3, eventCe: process.env.EV ? (([np, power, count]) => ({ np, power, count: count || 1, cost: 12 }))(process.env.EV.split(',').map(Number)) : null, must: (process.env.MUST || '').split(',').filter(Boolean).map(Number), focus: (process.env.FOCUS || '').split(',').filter(Boolean).map(Number), allowDup: !process.env.NODUP, lv1, mc: mcs.find((m) => m.id === Number(process.env.MC)) ?? null, mcAuto: process.env.MC === 'auto' ? mcs : undefined, orderChange: !!process.env.OC, cardNp: Number(process.env.CARDNP || 0), maxTurns: Number(process.argv[4] || 3), costCap: Number(process.env.COST || 112), plainCe: process.env.PLAIN ? (([r3, r4, r5]) => ({ r3, r4, r5 }))(process.env.PLAIN.split(',').map(Number)) : null, roll: 0.9, startNp: 2000, friendCe: null, topN: 5, teapot: 1 };
 const t0 = Date.now();
 // SHARDS=n 이면 탐색을 n몫으로 나눠 차례로 계산한 뒤 합친다(앱의 워커 분할과 같은 경로)
 const shards = Number(process.env.SHARDS || 0);
