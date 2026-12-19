@@ -513,6 +513,7 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
   return {
     id: raw.id, phase: raw.phase, name: title || raw.name, bond: raw.bond ?? 0, ap: raw.consume ?? 0,
     fieldTraits: (raw.individuality || []).map((t: any) => t.id), waves, warnings,
+    questTraits: (raw.phaseIndividuality || []).map((t: any) => t.id),
     waveCalls: waveCalls.some((c) => c.length) ? waveCalls : undefined,
     waveSize: waveSize.some((n) => n !== 3) ? waveSize : undefined,
     waveNoEntry: waveNoEntry.some((l) => l.length) ? waveNoEntry : undefined,

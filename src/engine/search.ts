@@ -8,6 +8,8 @@ export interface PoolEntry {
   skillLvs?: number[]; startNp?: number;
   /** 어펜드 스킬 5(스킬 재장전) 횟수(없으면 공통 설정) */
   reload?: number;
+  /** 인연 레벨(알 때만). 인연 랭크 조건이 붙은 이벤트 보너스 판정에 쓴다. */
+  bondLv?: number;
   /** 퀘스트의 고정 출전 NPC: 내 서번트 자리를 차지하지만 인연을 받지 않고, 인연 예장·ATK 예장도 끼지 않는다 */
   guest?: boolean;
 }
@@ -74,6 +76,29 @@ export interface Settings {
    * 남는 칸에는 인연 예장을 넣는다. 전부 0이면 모든 칸을 인연 예장으로 채운다. eventCe와는 별개의 칸이다.
    */
   plainCe?: { r3: number; r4: number; r5: number } | null;
+  /**
+   * 이벤트 보너스 자동 적용: 이 시각(초)에 진행 중인 이벤트 보너스(서번트별 공격 위력 UP·인연 획득량 UP)를 계산에 넣는다.
+   * 없으면 적용하지 않는다.
+   */
+  eventAt?: number;
+}
+/** 서번트 하나가 이 퀘스트에서 받는 이벤트 보너스(천분율): 공격 위력 UP, 자신의 인연 UP, 내 파티 전원의 인연 UP */
+export interface EvBonus { power: number; bond: number; team: number }
+const NO_BONUS: EvBonus = { power: 0, bond: 0, team: 0 };
+/**
+ * at: 판정 시각(초). 없으면 이벤트 보너스는 빼고 상시 보너스만 친다. rank: 인연 레벨(모르면 0).
+ * 같은 종류의 보너스가 여럿이면 가장 큰 것 하나만 친다(게임에서도 대부분 겹치지 않고, 겹쳐 세면 대미지를 과하게 잡는다).
+ */
+export function eventBonusOf(s: Servant, quest: Pick<QuestData, 'fieldTraits' | 'questTraits' | 'eventId'>, at: number | undefined, rank = 0): EvBonus {
+  if (!s.evb?.length) return NO_BONUS;
+  let power = 0, bond = 0, team = 0;
+  for (const x of s.evb) {
+    if ((x.p ? false : !at || at < x.s || at > x.e) || (x.rk ?? 0) > rank || x.tr?.some((t) => !s.traits.includes(t))) continue;
+    const qOk = !x.q || x.q.every((t) => quest.fieldTraits.includes(t) || !!quest.questTraits?.includes(t));
+    if (x.d) { if (qOk) power = Math.max(power, x.d); }
+    else if (x.b && (x.p ? !!x.q && qOk : !!x.ev && x.ev === quest.eventId)) { if (x.all) team = Math.max(team, x.b); else bond = Math.max(bond, x.b); }
+  }
+  return power || bond || team ? { power, bond, team } : NO_BONUS;
 }
 /** 등급별 예장 코스트 */
 const CE_COST = { 3: 5, 4: 9, 5: 12 } as const;
@@ -108,6 +133,8 @@ export interface Member {
   guest?: boolean;
   /** 인연 우선 서번트 */
   focus?: boolean;
+  /** 이 퀘스트에서 받는 이벤트 보너스(천분율): 공격 위력 UP, 인연 획득량 UP, 내 파티 전원 인연 UP */
+  ev?: Partial<EvBonus>;
   /** 이 서번트에게 끼우는 예장(인연 효과는 누가 껴도 같고, ATK가 높은 예장을 딜러에게 먼저 준다). 프렌드는 프렌드가 낀 예장. */
   ce?: { ce: BondCE; mlb: boolean };
 }
@@ -254,15 +281,17 @@ export function findCores(
   }
   const byNo = new Map(pool.map((p) => [p.svt.no, p]));
   const allByNo = new Map(all.map((s) => [s.no, s]));
+  // 이벤트 보너스의 공격 위력 UP: 전투 내내 걸린 것으로 본다(고정 출전 NPC와 지정 서포트에는 적용하지 않는다)
+  const evPower = (s: Servant, rank = 0) => { const v = eventBonusOf(s, quest, st.eventAt, rank).power; return v ? { power: v } : {}; };
   const cfg = (p: PoolEntry, role: 'dealer' | 'support', plusAtk = 0): ActorCfg =>
-    ({ svt: p.svt, npLv: p.npLv, skillLv: p.skillLv, skillLvs: p.skillLvs, atk: p.atk + (p.guest ? 0 : plusAtk), startNp: p.startNp ?? st.startNp, reload: p.reload ?? st.reload ?? 0, role, npc: p.guest || undefined });
+    ({ svt: p.svt, npLv: p.npLv, skillLv: p.skillLv, skillLvs: p.skillLvs, atk: p.atk + (p.guest ? 0 : plusAtk), startNp: p.startNp ?? st.startNp, reload: p.reload ?? st.reload ?? 0, role, npc: p.guest || undefined, ...(p.guest ? {} : evPower(p.svt, p.bondLv)) });
   /** 프렌드의 ATK(포우 제외): 레벨 90 이하 설정이면 기본 최대 레벨, 그보다 높으면 그 레벨의 수치(레벨별 표가 없으면 100·120 수치 중 낮은 쪽) */
   const fLv = st.friendLv ?? 90;
   const lentAtk = (s: Servant): number =>
     st.lv1 ? s.atk[1] : fLv <= 90 ? s.atk.max : s.growth?.[fLv - 1] ?? (fLv >= 120 ? s.atk[120] : fLv >= 100 ? s.atk[100] : s.atk.max);
   /** 빌린 프렌드(풀스펙 가정) */
   const lentCfg = (s: Servant, role: 'dealer' | 'support' = 'support'): ActorCfg =>
-    ({ svt: s, npLv: st.friendNpLv ?? 1, skillLv: 10, atk: lentAtk(s) + 1000, startNp: (st.friendAppendNp ?? st.startNp) + (st.friendStartNp ?? 0), reload: st.friendReload ?? st.reload ?? 0, role, friend: true });
+    ({ svt: s, npLv: st.friendNpLv ?? 1, skillLv: 10, atk: lentAtk(s) + 1000, startNp: (st.friendAppendNp ?? st.startNp) + (st.friendStartNp ?? 0), reload: st.friendReload ?? st.reload ?? 0, role, friend: true, ...evPower(s) });
   /** 서포트 자리: 지정 서포트(NPC)가 있으면 그 NPC를 정해진 육성 상태 그대로(예장·어펜드 없음), 없으면 빌린 프렌드 */
   const friendCfg = (s: Servant, role: 'dealer' | 'support' = 'support'): ActorCfg => (npc
     ? { svt: npc.svt, npLv: npc.npLv, skillLv: 10, skillLvs: npc.skillLvs, atk: st.lv1 ? npc.svt.atk[1] : npc.atk, startNp: 0, reload: 0, role, friend: true, npc: true }
@@ -341,7 +370,7 @@ export function findCores(
 
   /** 전투 결과를 가르는 육성 상태(값이 클수록 유리): 시작 NP, 스킬 재장전, 스킬 레벨, 보구 레벨, (공격 보구면) ATK */
   const specOf = (c: ActorCfg): number[] =>
-    [c.startNp, c.reload ?? 0, ...[0, 1, 2].map((i) => c.skillLvs?.[i] ?? c.skillLv), c.npLv, ...(c.svt.np?.dmg ? [c.atk] : [])];
+    [c.startNp, c.reload ?? 0, ...[0, 1, 2].map((i) => c.skillLvs?.[i] ?? c.skillLv), c.npLv, c.power ?? 0, ...(c.svt.np?.dmg ? [c.atk] : [])];
   // 클래스 스코어가 내 서번트와 프렌드에서 다르면 육성 상태가 같아도 결과가 다를 수 있다
   const scoreDiff = JSON.stringify(st.score ?? null) !== JSON.stringify(st.friendScore ?? null);
 
@@ -399,7 +428,7 @@ const tryLineup = (slots: Slot[], mcs: (MysticCode | null)[]): number => {
         return slots.map((s, i) => {
           const c = i === f0 ? friendCfg(allByNo.get(s.no)!, s.role) : cfg(byNo.get(s.no)!, s.role, on && s.boost ? plusAtk : 0);
           return {
-            ...c, ...(evAt.has(i) ? { startNp: c.startNp + ev!.np, power: ev!.power, ev: true } : {}),
+            ...c, ...(evAt.has(i) ? { startNp: c.startNp + ev!.np, power: (c.power ?? 0) + ev!.power, ev: true } : {}),
             bench: s.bench, swapOut: s.swapOut, main: s.boost,
           };
         });
@@ -787,16 +816,21 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
   for (const no of st.must ?? []) { const i = idx.get(no); if (i === undefined) return []; mustIdx.push(i); }
   // 그중 전열(스타팅 멤버)에서 시작해야 하는 서번트
   const mustFront = new Set((st.mustFront ?? []).map((no) => idx.get(no)!));
-  const is15 = pool.map((p) => (p.bond15 ? 1 : 0));
+  // 이벤트 보너스(인연): 자신에게만 붙는 %와, 내 파티에 있으면 전원에게 붙는 %
+  const evOf = pool.map((p) => (p.guest ? NO_BONUS : eventBonusOf(p.svt, quest, st.eventAt, p.bondLv)));
+  // 파티에 있으면 전원에게 붙는 %: 인연 15(1기마다 25%) + 이벤트 보너스
+  const is15 = pool.map((p, i) => (p.bond15 ? BOND15 : 0) + evOf[i].team);
   // 인연 우선 서번트는 가중치를 크게 준다: 그 서번트의 인연이 먼저, 나머지 합계는 그다음 기준이 된다
   const focusNos = new Set(st.focus ?? []);
   const wt = pool.map((p) => p.weight * (focusNos.has(p.svt.no) ? FOCUS_WEIGHT : 1));
   // 슬롯을 쓰지 않고 더해지는 효과: 프렌드 예장 + 반드시 포함하는 예장
   const extraCondFor = (traits: number[]) => (fCe && fCe.cond.length ? friendPctFor(traits) : 0) + xCondFor(traits);
-  const fCond = pool.map((p) => extraCondFor(p.svt.traits));
+  const fCond = pool.map((p, i) => extraCondFor(p.svt.traits) + evOf[i].bond);
   const fUniPct = (fCe && fCe.kind === 'pct' && !fCe.cond.length ? fPct : 0) + xUni;
   const extraFlat = fFlat + xFlat;
 
+  // 빌린 프렌드는 공격 위력 UP만 받는다(표시용)
+  const friendEv = (s: Servant) => { const v = npc ? 0 : eventBonusOf(s, quest, st.eventAt).power; return v ? { power: v } : undefined; };
   // 코어는 보유 멤버 구성이 같으면 턴 수가 적은 것만 남긴다
   const uniq = new Map<string, Core>();
   for (const c of cores) {
@@ -867,7 +901,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
             const wi = wt[i], mul = k < frontFree ? coreMul : backMul;
             w += wi; a += wi * mul; c += wi * mul * condPct[i];
           });
-          const uPct = (u.node?.pct ?? 0) + fUniPct + BOND15 * n15, uFlat = (u.node?.flat ?? 0) + extraFlat;
+          const uPct = (u.node?.pct ?? 0) + fUniPct + n15, uFlat = (u.node?.flat ?? 0) + extraFlat;
           const value = base * (a * (1 + uPct / 1000) + c / 1000) + w * uFlat;
           const cur = bests.get(core);
           if (!cur || value > cur.value) bests.set(core, { value, core, vec: vec.slice(), fillers: chosen.slice(), uni: u.node });
@@ -902,14 +936,14 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
     const ces: { ce: BondCE; mlb: boolean }[] = [];
     b.vec.forEach((n, t) => { for (let k = 0; k < n; k++) ces.push({ ce: condTypes[t].copies[k].ce, mlb: condTypes[t].copies[k].mlb }); });
     for (let n = b.uni; n; n = n.prev) ces.push({ ce: n.item.ce, mlb: n.item.mlb });
-    const n15 = b.core.own.filter((p) => p.bond15).length + b.fillers.filter((i) => pool[i].bond15).length;
-    let flat = extraFlat, uPct = fUniPct + BOND15 * n15;
+    const n15 = [...b.core.own.map((p) => idx.get(p.svt.no)!), ...b.fillers].reduce((n, i) => n + is15[i], 0);
+    let flat = extraFlat, uPct = fUniPct + n15;
     for (const c of ces) {
       const v = c.ce.val[c.mlb ? 1 : 0];
       if (c.ce.kind === 'flat') flat += v; else if (!c.ce.cond.length) uPct += v;
     }
-    const pctFor = (traits: number[]) => {
-      let p = uPct + extraCondFor(traits);
+    const pctFor = (traits: number[], no?: number) => {
+      let p = uPct + extraCondFor(traits) + (no === undefined ? 0 : evOf[idx.get(no)!]?.bond ?? 0);
       for (const c of ces) if (c.ce.kind === 'pct' && c.ce.cond.length && condMatch(c.ce.cond, traits)) p += c.ce.val[c.mlb ? 1 : 0];
       return p;
     };
@@ -917,14 +951,15 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
     const allFront = friendFront && !npc ? FRONT_FRIEND : 0;
     const mk = (p: PoolEntry, role: Member['role'], inFront: boolean): Member => ({
       svt: p.svt, friend: false, role, counted: p.weight > 0, focus: focusNos.has(p.svt.no) || undefined, guest: p.guest || undefined,
-      bond: bondFor(base, allFront + (inFront ? FRONT_OWN : 0), pctFor(p.svt.traits), flat) * st.teapot,
+      bond: bondFor(base, allFront + (inFront ? FRONT_OWN : 0), pctFor(p.svt.traits, p.svt.no), flat) * st.teapot,
+      ev: evOf[idx.get(p.svt.no)!] !== NO_BONUS ? evOf[idx.get(p.svt.no)!] : undefined,
     });
     const coreMembers = b.core.own.map((p): Member => {
       const sub = b.core.bench.has(p.svt.no);
       return { ...mk(p, b.core.roles.get(p.svt.no) ?? 'filler', !sub), sub, swapOut: b.core.swapOut === p.svt.no && !sub };
     });
     const friend: Member | null = b.core.friend
-      ? { svt: b.core.friend, friend: true, npc: !!npc || undefined, role: b.core.friendRole ?? 'support', bond: 0, counted: false, sub: b.core.friendBench, swapOut: b.core.swapOut === b.core.friend.no && !b.core.friendBench && !b.core.own.some((p) => p.svt.no === b.core.swapOut) }
+      ? { svt: b.core.friend, friend: true, npc: !!npc || undefined, role: b.core.friendRole ?? 'support', bond: 0, counted: false, ev: friendEv(b.core.friend), sub: b.core.friendBench, swapOut: b.core.swapOut === b.core.friend.no && !b.core.friendBench && !b.core.own.some((p) => p.svt.no === b.core.swapOut) }
       : null;
     const pos = (m: Member) => { const i = b.core.seq.indexOf(m.friend ? 'f' : String(m.svt.no)); return i < 0 ? 99 : i; };
     const front: Member[] = [...coreMembers.filter((m) => !m.sub), ...(friend && friendFront ? [friend] : [])].sort((x, y) => pos(x) - pos(y));
@@ -936,7 +971,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
     const frontFree = Math.max(0, 3 - front.length);
     const fillers = b.fillers.map((i) => pool[i])
       .sort((x, y) => Number(mustFront.has(idx.get(y.svt.no)!)) - Number(mustFront.has(idx.get(x.svt.no)!))
-        || wt[idx.get(y.svt.no)!] * (10000 + pctFor(y.svt.traits)) - wt[idx.get(x.svt.no)!] * (10000 + pctFor(x.svt.traits)))
+        || wt[idx.get(y.svt.no)!] * (10000 + pctFor(y.svt.traits, y.svt.no)) - wt[idx.get(x.svt.no)!] * (10000 + pctFor(x.svt.traits, x.svt.no)))
       .map((p, k) => mk(p, 'filler', k < frontFree));
     fillers.forEach((f, k) => (k < frontFree ? front : back).push(f));
     if (idle && !npc?.front) back.push(idle);

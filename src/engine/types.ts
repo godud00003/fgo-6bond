@@ -47,7 +47,17 @@ export interface Servant {
   aura?: { t: 'downGrantstate'; v: number; tv: number[]; cs: number[]; other?: boolean }[];
   /** 영기재림 단계(0~4)별 특성. 단계에 따라 특성이 달라지는 서번트에만 있다. traits는 4단계 기준. */
   asc?: number[][];
+  /** 이벤트 보너스(기간 한정 패시브). 끝나지 않은 것만 들어 있다. */
+  evb?: EventBonus[];
 }
+/**
+ * 이벤트 보너스 한 줄. s~e: 적용 기간(초).
+ * d: 자신의 공격 위력 UP(천분율). q가 있으면 그 특성이 모두 붙은 퀘스트에서만, 없으면 모든 퀘스트에서 걸린다.
+ * b: 인연 획득량 UP(천분율). ev 이벤트의 퀘스트에서만 걸리고, all이면 자신이 아니라 내 파티 전원에게 걸린다(서포트로 빌렸을 때는 무효).
+ * p: 이벤트가 아닌 상시 보너스(인연 UP). ev 대신 q의 퀘스트 특성으로 판정하고, 이벤트 보너스 자동 적용을 꺼도 걸린다.
+ * rk: 이 인연 랭크 이상이어야 한다. tr: 자신이 이 특성을 모두 가져야 한다.
+ */
+export interface EventBonus { s: number; e: number; d?: number; q?: number[]; b?: number; ev?: number; all?: 1; p?: 1; rk?: number; tr?: number[] }
 export interface BondCE {
   id: number; no: number; name: string; rarity: number; cost: number; kind: 'pct' | 'flat';
   val: [number, number]; cond: number[][]; sup: [number, number] | null; face: string;
@@ -66,6 +76,8 @@ export interface War {
   id: number; name: string; longName: string; quests: QuestRef[];
   /** 한국 서버에 아직 열리지 않은 다음 이벤트(일본 서버 데이터). 값은 한국 서버 예상 개시 시각(초). */
   soon?: number;
+  /** 이 워가 속한 이벤트 번호(이벤트 보너스 판정에 쓴다) */
+  ev?: number;
 }
 export interface Rel {
   classRelation: Record<string, Record<string, number>>;
@@ -136,6 +148,10 @@ export interface NpcSupport {
 export interface QuestData {
   id: number; phase: number; name: string; bond: number; ap: number;
   fieldTraits: number[]; waves: EnemyDef[][]; warnings: string[];
+  /** 퀘스트 자체에 붙은 특성(이벤트 퀘스트 표식 등). 필드 특성과 달리 이벤트 보너스 판정에만 쓴다. */
+  questTraits?: number[];
+  /** 이 퀘스트가 속한 이벤트 번호(없으면 이벤트 퀘스트가 아니다) */
+  eventId?: number;
   /** 웨이브별 증원 목록: 특정 적이 아니라 필드에 적이 하나라도 남아 있으면 빈자리에 소환된다 */
   waveCalls?: EnemyDef[][];
   /** 웨이브별 동시 등장 수(기본 3). 6마리가 한꺼번에 나오는 퀘스트에서만 들어 있다 */

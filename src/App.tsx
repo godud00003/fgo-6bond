@@ -4,7 +4,7 @@ import SearchWorker from './worker.ts?worker&inline';
 import UpdateWorker from './update.worker.ts?worker&inline';
 import { DATA_FMT, REGION_KO, latestVer, loadCached, saveCached, type Dataset, type Region } from './update.ts';
 import { fetchQuest, namuQuery, resolveQuest, type Candidate } from './engine/quest.ts';
-import { EVENT_CE_NO } from './engine/search.ts';
+import { EVENT_CE_NO, eventBonusOf } from './engine/search.ts';
 import type { CEStock, CorePart, PartyResult, PoolEntry, SearchOutput, Settings } from './engine/search.ts';
 import type { BondCE, EnemyDef, MysticCode,QuestData, Rel, Servant, War } from './engine/types.ts';
 
@@ -16,6 +16,8 @@ interface Prefs {
   evNp?: number; evPower?: number; evCount?: number;
   /** 인연 예장 대신 끼우는 이벤트 예장의 등급별 장수(효과·ATK 0, 코스트만 계산) */
   ev3?: number; ev4?: number; ev5?: number;
+  /** 이벤트 보너스(서번트별 공격 위력 UP·인연 획득량 UP)를 자동으로 적용한다(기본 켬) */
+  evAuto?: boolean;
   poolMode: 'all' | 'owned'; maxTurns: number; costCap: number; roll: number; append2: boolean; append5: boolean; fAppend2: boolean; fAppend5: boolean; fou: number;
   friendCe: string; np5: number; np4: number; np3: number; teapot: number; mc: number; cardNp: number; lv1: boolean; allowDup: boolean; must: number[]; oc: boolean; cs: boolean; npPlan: boolean; autoUpdate: boolean;
   /** 내 서번트를 스킬 레벨 10 / 어펜드 2·5 개방으로 가정하고 계산한다(육성하면 되는 편성 찾기) */
@@ -203,9 +205,26 @@ function buildPool(data: Data, roster: Roster, prefs: Prefs): PoolEntry[] {
       // 레벨 1 고정 퀘스트: 레벨 1 ATK + 포우 강화(가져온 서번트는 실제 강화량)
       atk: prefs.lv1 ? svt.atk[1] + (useOwn && r.fou !== undefined ? r.fou : prefs.fou)
         : up ? up.atk : useOwn && r.atk ? r.atk : svt.atk[useOwn ? r.lv : 'max'] + prefs.fou, weight: useOwn && (r.bondMax || r.bond15) ? 0 : 1, bond15: useOwn && !!r.bond15,
+      bondLv: useOwn ? bondLvOf(r) : 0,
     });
   }
   return out;
+}
+
+/** 인연 레벨(모르면 표시해 둔 상태로 짐작한다): 인연 랭크 조건이 붙은 이벤트 보너스 판정에 쓴다 */
+const bondLvOf = (r: RosterEntry) => r.bond ?? (r.bond15 ? 15 : r.bondMax ? 10 : 0);
+const pctText = (v: number) => `+${v / 10}%`;
+
+/** 이 퀘스트에서 이벤트 보너스를 받는 서번트를 종류·수치별로 묶는다(풀에 있는 서번트만) */
+function eventBonusGroups(servants: Servant[], roster: Roster, quest: QuestData, at: number | undefined): { label: string; names: string[] }[] {
+  const groups = new Map<string, string[]>();
+  const add = (kind: string, v: number, name: string) => { if (v) { const k = `${kind} ${pctText(v)}`; groups.set(k, [...(groups.get(k) ?? []), name]); } };
+  for (const s of servants) {
+    const r = roster[s.no];
+    const b = eventBonusOf(s, quest, at, r?.owned ? bondLvOf(r) : 0);
+    add('공격 위력', b.power, s.name); add('인연', b.bond, s.name); add('파티 전원 인연', b.team, s.name);
+  }
+  return [...groups].map(([label, names]) => ({ label, names }));
 }
 
 /** waves[i]의 실제 웨이브 번호: 버티기 웨이브는 waves에서 빠져 있어, 그 뒤의 웨이브는 번호가 밀린다 */
@@ -246,7 +265,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
     setPicked(c); setQuest(null); setOutput(null); setErr(''); setLoading(true);
     try {
       const q = await fetchQuest(c.quest.id, c.phase, data.names, c.label, data.servants);
-      setQuest(q);
+      setQuest({ ...q, eventId: c.war.ev });
       const minTurns = suggestTurns(q);
       if (minTurns) set('maxTurns', Math.max(minTurns, 1));
     } catch (e) { setErr(String(e)); }
@@ -309,12 +328,18 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
       eventCe: (prefs.evNp || prefs.evPower) ? { np: prefs.evNp ?? 0, power: prefs.evPower ?? 0, count: prefs.evCount ?? 1, cost: 12 } : null,
       // 인연 예장 대신 끼우는 이벤트 예장: 칸과 코스트만 차지한다
       plainCe: { r3: prefs.ev3 ?? 0, r4: prefs.ev4 ?? 0, r5: prefs.ev5 ?? 0 },
+      // 이벤트 보너스: 지금 진행 중인 것만 자동으로 적용한다
+      eventAt: (prefs.evAuto ?? true) ? Math.floor(Date.now() / 1000) : undefined,
     };
     const req = { pool: buildPool(data, roster, prefs), servants: data.servants, stock: ceStock, quest, rel: data.rel, settings };
     ws.forEach((w, index) => w.postMessage({ type: 'cores', req, shard: { index, count } }));
   };
   useEffect(() => stopWorkers, []);
 
+  // 이 퀘스트에서 이벤트 보너스를 받는 서번트(서번트 풀 기준)
+  const evGroups = useMemo(() => (quest
+    ? eventBonusGroups(prefs.poolMode === 'owned' ? data.servants.filter((s) => roster[s.no]?.owned) : data.servants, roster, quest, (prefs.evAuto ?? true) ? Math.floor(Date.now() / 1000) : undefined)
+    : []), [quest, data, roster, prefs.poolMode, prefs.evAuto]);
   const ownedCount = useMemo(() => Object.values(roster).filter((r) => r.owned).length, [roster]);
   const minTurns = quest ? suggestTurns(quest) : 0;
 
@@ -353,6 +378,17 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
               </p>
             )}
             {quest.warnings.map((w) => <p key={w} className="warn">{w}</p>)}
+            {evGroups.length > 0 && (
+              <p className="small">
+                <span className="tag">보너스 서번트</span>{' '}
+                자동 적용 중{(prefs.evAuto ?? true) ? '' : ' (이벤트 보너스는 꺼져 있음)'} —{' '}
+                {evGroups.map((g, i) => (
+                  <span key={g.label} title={g.names.join(', ')}>
+                    {i > 0 && ' · '}<b>{g.label}</b> {g.names.slice(0, 5).join(', ')}{g.names.length > 5 ? ` 외 ${g.names.length - 5}기` : ''}
+                  </span>
+                ))}
+              </p>
+            )}
             {quest.waves.map((wave, i) => (
               <div key={i} className="wave">
                 <span className="tag">{waveNo(quest, i)}웨이브</span>
@@ -522,6 +558,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
             <span className="ohead"><span className="tag">퀘스트 기믹</span></span>
             <div className="opts">
               <label className="check" title="2부 6장의 일부 전투처럼 출전 서번트 전원(프렌드 포함)의 레벨이 1이 되는 기믹. 스킬·보구 레벨은 그대로이고 ATK만 레벨 1 수치로 계산합니다."><input type="checkbox" checked={prefs.lv1} onChange={(e) => set('lv1', e.target.checked)} /> 전원 레벨 1 고정 (2부 6장)</label>
+              <label className="check" title="진행 중인 이벤트의 보너스 서번트에게 붙는 공격 위력 UP과 인연 획득량 UP을 자동으로 계산에 넣습니다. 공격 위력 UP은 프렌드 서번트에게도 걸리고, 인연 UP은 내 서번트에게만 걸립니다. 어떤 서번트가 받는지는 퀘스트를 고르면 위에 표시됩니다."><input type="checkbox" checked={prefs.evAuto ?? true} onChange={(e) => set('evAuto', e.target.checked)} /> 이벤트 보너스 자동 적용 (공격 위력·인연)</label>
             </div>
           </div>
         </div>
@@ -660,6 +697,7 @@ function Result({ r, rank, base, wait, raise }: { r: PartyResult; rank: number; 
         {m.sub && <b className="sub"> · 교체 투입</b>}{m.swapOut && <b className="sub"> · 오더 체인지로 나감</b>}
       </div>
       {m.svt && !m.friend && !m.guest && <div className="small"><b className={m.counted ? 'bond' : 'muted'}>{m.counted ? `+${m.bond.toLocaleString()}` : '인연 MAX'}</b></div>}
+      {m.ev && <div className="small sub" title="이 퀘스트에서 받는 보너스">{[m.ev.power && `위력 ${pctText(m.ev.power)}`, m.ev.bond && `인연 ${pctText(m.ev.bond)}`, m.ev.team && `전원 인연 ${pctText(m.ev.team)}`].filter(Boolean).join(' · ')}</div>}
       <div className={`slotce ${!m.friend && m.ce && ((r.atkCe && m.ce.ce.no === r.atkCe.ce.no) || (r.eventCe && m.ce.ce.no === EVENT_CE_NO)) ? 'need' : ''}`}>
         {m.ce ? (
           <>

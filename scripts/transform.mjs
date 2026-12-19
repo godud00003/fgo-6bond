@@ -316,6 +316,8 @@ export function transform(raw, now) {
   const best = (list) => list.reduce((a, b) => (b.priority > a.priority || (b.priority === a.priority && b.id > a.id) ? b : a));
 
   const rawServants = raw.files[F.svt];
+  // 인연 보너스는 그 이벤트의 퀘스트에서만 걸리므로, 워가 딸린 이벤트의 것만 담는다
+  const warEvents = new Set([...raw.files[F.war], ...(raw.upcoming || []).flatMap((u) => u.wars || [])].map((w) => w.eventId).filter(Boolean));
   const servants = [];
   for (const s of rawServants) {
     if (!(s.type === 'normal' || s.type === 'heroine') || s.collectionNo <= 0) continue;
@@ -344,6 +346,33 @@ export function transform(raw, now) {
         if (c && c.b) passive.push(c);
       }
     }
+    // 이벤트 보너스: 기간 한정으로 붙는 패시브 중 자신의 공격 위력 UP과 인연 획득량 UP.
+    // 이미 끝난 것, 입수 경로 같은 계정별 조건이 붙은 것(releaseConditions)은 뺀다.
+    const evb = [];
+    for (const k of s.extraPassive || []) for (const e of k.extraPassive || []) {
+      if (e.endedAt < buildSec || e.releaseConditions?.length || e.condLv || e.condLimitCount) continue;
+      for (const f of k.functions) {
+        // 상시 패시브(이벤트 번호 없음)는 퀘스트 특성 조건이 붙은 인연 UP만 담는다.
+        // 예: 마슈의 "별을 보는 자의 여정" — 제2부 메인 퀘스트(특성 94000081)에서 내 파티 전원 인연 +20%.
+        // 스토리 진행으로 열리는 조건(condQuestId)은 채운 것으로 본다. 인연 15의 전원 +25%는 조건이 없어 여기 들지 않는다(따로 계산한다).
+        if (!e.eventId) {
+          const v = f.svals?.[0];
+          if (f.funcType === 'servantFriendshipUp' && v?.RateCount > 0 && !v.Individuality && !v.EventId && f.funcquestTvals?.length && !e.condFriendshipRank && e.startedAt <= buildSec) {
+            evb.push({ s: e.startedAt, e: e.endedAt, b: v.RateCount, q: ids(f.funcquestTvals), p: 1, ...(v.Target === 1 ? {} : { all: 1 }) });
+          }
+          continue;
+        }
+        const sv = f.svals?.[0];
+        if (!sv) continue;
+        const base = { s: e.startedAt, e: e.endedAt, ...(e.condFriendshipRank ? { rk: e.condFriendshipRank } : {}), ...(f.functvals?.length ? { tr: ids(f.functvals) } : {}) };
+        const b = f.buffs?.[0];
+        if (f.funcType === 'addStateShort' && f.funcTargetType === 'self' && b?.type === 'upDamage' && !b.ckSelfIndv?.length && !b.ckOpIndv?.length && sv.Value > 0) {
+          evb.push({ ...base, d: sv.Value, ...(f.funcquestTvals?.length ? { q: ids(f.funcquestTvals) } : {}) });
+        } else if (f.funcType === 'servantFriendshipUp' && sv.RateCount > 0 && !sv.Individuality && warEvents.has(sv.EventId || e.eventId)) {
+          evb.push({ ...base, b: sv.RateCount, ev: sv.EventId || e.eventId, ...(sv.Target === 1 ? {} : { all: 1 }) });
+        }
+      }
+    }
     const g = s.atkGrowth;
     servants.push({
       id: s.id, no: s.collectionNo, name: ko('svt', s.id, s.name), cls: s.className, rarity: s.rarity, cost: s.cost,
@@ -351,7 +380,7 @@ export function transform(raw, now) {
       atk: { 1: g[0], max: g[s.lvMax - 1], 100: g[99], 120: g[119] },
       // 레벨별 ATK(1~120). 레벨만 아는 데이터(Chaldea 백업)에서 정확한 ATK를 구하는 데 쓴다.
       growth: g.slice(0, 120),
-      skills, np, passive, ...(aura.length ? { aura } : {}),
+      skills, np, passive, ...(aura.length ? { aura } : {}), ...(evb.length ? { evb } : {}),
       face: s.extraAssets?.faces?.ascension?.['1'] || '',
     });
   }
@@ -457,7 +486,7 @@ export function transform(raw, now) {
     quests.sort((a, b) => a.id - b.id);
     const [wName, wLong] = ko('war', w.id, [w.name, isMI ? mainInterludeTitle(w) : w.longName]);
     const longName = w.id === DAILY_WAR ? '칼데아 게이트 요일 퀘스트' : isMI ? `메인 인터루드 ${wLong}` : isEvent ? `이벤트 ${(wLong || wName).replace(/\n/g, ' ')}` : wLong.replace(/\n/g, ' ');
-    wars.push({ id: w.id, name: wName, longName, quests });
+    wars.push({ id: w.id, name: wName, longName, quests, ...(w.eventId ? { ev: w.eventId } : {}) });
   }
   // 한국 서버에 아직 열리지 않은 다음 이벤트: 후보 중 반복해서 돌 수 있는 퀘스트가 있는 첫 이벤트 하나만 넣는다.
   // 한국어 데이터가 없으므로 이름은 일본어 그대로다. 기간은 담지 않는다(한국에 열리면 한국 데이터의 것으로 바뀐다).
@@ -472,7 +501,7 @@ export function transform(raw, now) {
     }
     if (!quests.length || !u.wars?.length || wars.some((w) => w.id === u.wars[0].id)) continue;
     quests.sort((a, b) => a.id - b.id);
-    wars.push({ id: u.wars[0].id, name: u.event.name, longName: `오픈 전 이벤트 ${u.event.name}`, quests, soon: u.event.est });
+    wars.push({ id: u.wars[0].id, name: u.event.name, longName: `오픈 전 이벤트 ${u.event.name}`, quests, soon: u.event.est, ...(u.wars[0].eventId ? { ev: u.wars[0].eventId } : {}) });
     break;
   }
   for (const [id, name, quests] of [[RANKUP_WAR, '강화 퀘스트', rankups], [INTERLUDE_WAR, '막간의 이야기', interludes]]) {
