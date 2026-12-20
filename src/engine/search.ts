@@ -327,7 +327,8 @@ export function findCores(
   };
   const dmgOf = (s: SimResult) => s.log.reduce((n, t) => n + t.nps.reduce((m, x) => m + x.hits.reduce((k, h) => k + Math.min(h.dmg, h.hp), 0), 0), 0);
 
-  const dealers = pool.filter((p) => p.svt.np?.dmg);
+  // 보구로 변신한 뒤에 대미지 보구를 쏘는 서번트(아오코)도 딜러 후보다
+  const dealers = pool.filter((p) => p.svt.np?.dmg || p.svt.npTo || p.svt.npNext || p.svt.skTo?.np.dmg);
   // 지정 서포트는 스킬만 쓰는 서포터로도 세워 본다
   // 고정 출전 NPC도 스킬만 쓰는 서포터로 세워 본다
   const guestNos = pool.filter((p) => p.guest).map((p) => p.svt.no);
@@ -383,7 +384,7 @@ export function findCores(
 
   /** 전투 결과를 가르는 육성 상태(값이 클수록 유리): 시작 NP, 스킬 재장전, 스킬 레벨, 보구 레벨, (공격 보구면) ATK */
   const specOf = (c: ActorCfg): number[] =>
-    [c.startNp, c.reload ?? 0, ...[0, 1, 2].map((i) => c.skillLvs?.[i] ?? c.skillLv), c.npLv, c.power ?? 0, ...(c.svt.np?.dmg ? [c.atk] : [])];
+    [c.startNp, c.reload ?? 0, ...[0, 1, 2].map((i) => c.skillLvs?.[i] ?? c.skillLv), c.npLv, c.power ?? 0, ...(c.svt.np?.dmg || c.svt.npTo || c.svt.npNext || c.svt.skTo?.np.dmg ? [c.atk] : [])];
   // 클래스 스코어가 내 서번트와 프렌드에서 다르면 육성 상태가 같아도 결과가 다를 수 있다
   const scoreDiff = JSON.stringify(st.score ?? null) !== JSON.stringify(st.friendScore ?? null);
 

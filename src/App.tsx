@@ -744,6 +744,7 @@ function Result({ r, rank, base, wait, raise }: { r: PartyResult; rank: number; 
           </>
         ) : <span className="small muted">아무거나 (마술예장 스킬 없이 클리어)</span>}
         {r.cs && <span className="ce need">령주 1획 사용 (NP +100%)</span>}
+        {!!r.sim.altNames?.length && <span className="ce need" title="이 운용이어야 클리어됩니다. '모습으로 시작'은 적힌 영기재림 단계의 모습으로 출격해야 한다는 뜻이고(전투 중 스킬로 제3단계 모습이 됩니다), '보구 선택'은 그 스킬을 쓸 때 적힌 종류의 보구를 골라야 한다는 뜻입니다.">{r.sim.altNames.join(' · ')}</span>}
       </div>
       {raise.length > 0 && (
         <div className="line">

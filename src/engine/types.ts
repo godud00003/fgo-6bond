@@ -10,6 +10,8 @@ export interface Sv {
   ParamAddField?: { s?: number[][]; o: number[][] };
   /** 이 특성을 가진 상태는 SameBuffLimitNum개까지만 걸린다 */
   SameBuffLimitNum?: number; SameBuffLimitTargetIndividuality?: number;
+  /** 스타가 이 수 이상일 때만 발동한다 */
+  StarHigher?: number;
 }
 /** 클래스 스코어 판 하나. sq: 칸 id → [종류(b 버스터·a 아츠·q 퀵 카드 위력, np 보구 위력), 천분율] */
 export interface ClassBoard { id: number; name: string; cls: string[]; sq: Record<string, [string, number]> }
@@ -43,10 +45,12 @@ export interface BuffDef {
    * t가 'turnEnd'(w: e) / 'turnStart'(w: s)일 때: 매턴 종료 시 / 개시 시 보유자가 쓴 것처럼 발동하는 이득.
    * t가 'npEcho'(w: u)일 때: 다른 아군(co 특성을 가진 쪽)이 보구를 쓰면 소모한 NP × fn[0]의 Value(천분율)만큼 보유자의 NP가 찬다.
    */
-  at?: { w: 'a' | 'b' | 'e' | 's' | 'u'; fn: Fn[]; /** 아군 HP가 가득이어야 발동: 첫 턴 종료에만 인정 */ hp?: 1 };
+  at?: { w: 'a' | 'b' | 'e' | 's' | 'u'; fn: Fn[]; /** 아군 HP가 가득이어야 발동: 첫 턴 종료에만 인정 */ hp?: 1; /** 공격 1회에 한 번(주 대상)만 발동 */ m?: 1 };
 }
 export interface Fn {
   t: string; tg: string; sv: Sv | Sv[]; tv?: number[]; qtv?: number[]; b?: BuffDef[];
+  /** 사용자의 게이지 단계(Servant.bp)가 이 값 이상일 때만 발동한다 */
+  bp?: number;
   /** 이 특성·상태를 하나도 갖지 않은 대상에게만 들어간다 */
   ntv?: number[];
   /** 대상 조건의 묶음: 한 묶음의 특성을 모두 가진 대상에게만 들어간다(묶음 중 하나만 맞으면 된다) */
@@ -75,6 +79,8 @@ export interface Skill {
   fin?: boolean;
   /** 스타를 소비하면 추가 효과(fn의 st)가 붙는 스킬의 소비량. 스타가 모자라면 기본 효과만 낸다. */
   star?: number;
+  /** 스타가 이 수 이상이어야 쓸 수 있다 / 쓰면 이만큼 스타가 줄어든다 */
+  minStar?: number; loseStar?: number;
 }
 export type Card = 'arts' | 'buster' | 'quick';
 export interface NP {
@@ -90,6 +96,34 @@ export interface Servant {
   /** 레벨별 ATK(색인 0 = Lv1). 예전 데이터에는 없을 수 있다. */
   growth?: number[];
   skills: Skill[]; np: NP | null; passive: Fn[]; face: string;
+  /**
+   * 변신 전 시작 모습(멜뤼진·프톨레마이오스의 제1·2단계)의 스킬·보구. 기본 모습(제3단계)과 같은 스킬은 null이다.
+   * 이 모습의 변신 스킬(효과 transformServant)을 쓰면 기본 모습의 스킬·보구로 바뀐다.
+   */
+  alt?: { skills: (Skill | null)[]; np: NP };
+  /**
+   * 스킬로 보구를 다른 종류로 바꾸는 선택지(에미야 Arts, 스페이스 이슈타르 Buster·Quick 등). k: 그 스킬의 자리(0부터), np: 바뀐 보구.
+   * skills는 그 보구의 카드에 맞춰 고른 스킬 한 벌이고(기본과 같으면 null), k번 스킬에는 효과 npForm(Turn: 지속 턴)이 들어 있다.
+   */
+  npAlts?: { k: number; np: NP; skills: (Skill | null)[] }[];
+  /**
+   * 보구(효과 transformServant)를 쓰면 바뀌는 모습(아오자키 아오코 → 슈퍼 아오코)의 스킬·보구·특성. atk: 최대 레벨 ATK의 차이.
+   * 기본 모습의 보구는 대미지가 없고, 바뀐 모습의 보구가 대미지 보구다.
+   */
+  npTo?: { skills: Skill[]; np: NP; atk: number; traits: number[] };
+  /**
+   * 전투 중 쌓이는 게이지(에레쉬키갈(비스트)의 마스터 호감도). steps: 단계 1, 2, …가 되는 누적치. 단계에 따라 보구 위력(damageNpBattlePointPhase)과 Fn.bp 조건이 정해진다.
+   * start: 스타팅 멤버, field: [필드 특성, 값](전투 중 1회), skill: 자신의 스킬 사용, first: 그 턴에 누구보다 먼저 쓴 스킬, oc: 오버차지 2단계부터 단계마다, mc: 마술예장 스킬의 대상.
+   * 프렌드는 오르지 않는다(단계 0).
+   */
+  bp?: { steps: number[]; start: number; field?: [number, number]; skill: number; first: number; oc: number; mc: number };
+  /** 보구(효과 npForm)를 쓰면 정해진 턴 동안 바뀌는 대미지 보구(마슈: 3턴 동안 광역 Buster 보구) */
+  npNext?: { np: NP };
+  /**
+   * 스킬의 선택지로 다른 모습이 되는 운용(프렐라티 1스 → 프란체스카). k: 그 스킬의 자리(0부터), skill: "바꾼다"를 고른 그 스킬(효과 transformServant 포함),
+   * skills·np·traits: 바뀐 모습의 것, name: 바뀐 모습의 이름. 기본 모습의 보구는 대미지 보구가 아니다.
+   */
+  skTo?: { k: number; skill: Skill; skills: Skill[]; np: NP; traits: number[]; name: string };
   /**
    * 필드에 있는 동안 아군에게 걸리는 패시브 중 버프 부여 성공률을 깎는 것.
    * tv 특성을 가진 아군(비어 있으면 전원, other면 자신 제외)이 cs 종류의 버프를 걸 때 성공률이 v(천분율)만큼 내려간다.
@@ -241,4 +275,6 @@ export interface SimResult {
   cleared: boolean; turns: number; killed: number; total: number; log: TurnLog[];
   /** 깎아 낸 HP 게이지 수 / 전체 게이지 수(브레이크 포함) */
   broken: number; bars: number;
+  /** 기본과 다른 운용으로 얻은 결과: [편성 안의 자리 번호, 그 서번트의 선택지 번호]와 표시 문구("멜뤼진: 제1단계 모습으로 시작") */
+  forms?: [number, number][]; altNames?: string[];
 }
