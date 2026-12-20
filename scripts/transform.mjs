@@ -128,6 +128,8 @@ export function makeCompact(triggerSkills) {
   // 버프가 아닌 효과 중 계산에 넣는 것
   const PLAIN_FN = new Set([
     'gainNp', 'lossNp', 'shortenSkill', 'forceInstantDeath', 'replaceMember',
+    'moveToLastSubmember', // 보구 사용 후 자신이 후열 맨 뒤로 물러난다(미스 크레인)
+    'gainStar',            // 스타 획득: 스타가 있어야 쓸 수 있는 보구(미스 크레인)의 조건 판정에만 쓴다
     'gainNpBuffIndividualSum', 'gainNpIndividualSum', 'gainNpTargetSum', 'gainMultiplyNp', 'addFieldChangeToField',
   ]);
   // 적에게 걸리는 버프 중 계산에 넣는 것: 무적(오베론 보구의 단점 — 같은 턴의 뒤따르는 공격이 막힌다)
@@ -153,7 +155,7 @@ export function makeCompact(triggerSkills) {
     'damageNp', 'damageNpIndividual', 'damageNpPierce', 'damageNpIndividualSum', 'damageNpStateIndividualFix',
     'damageNpHpratioLow', 'damageNpRare', 'damageNpAndOrCheckIndividuality', 'damageNpBattlePointPhase',
   ]);
-  const SV_KEYS = ['Rate', 'Turn', 'Count', 'Value', 'Value2', 'Correction', 'Target', 'TargetRarityList', 'TargetList', 'ParamAddMaxCount', 'AndCheckIndividualityList', 'FieldIndividuality'];
+  const SV_KEYS = ['Rate', 'Turn', 'Count', 'Value', 'Value2', 'Correction', 'Target', 'TargetRarityList', 'TargetList', 'ParamAddMaxCount', 'AndCheckIndividualityList', 'FieldIndividuality', 'MultipleGainStar'];
 
   function pickSv(sv) {
     const o = {};
@@ -199,7 +201,8 @@ export function makeCompact(triggerSkills) {
     } else if (!isDamage && !PLAIN_FN.has(f.funcType)) {
       return null;
     }
-    if (f.svals[0]?.StarHigher) return null; // 스타가 일정 수 이상일 때만 발동(스타는 계산하지 않는다)
+    if (f.svals[0]?.StarHigher) return null; // 스타가 일정 수 이상일 때만 발동(스타 수를 따지는 효과는 계산하지 않는다)
+    if (f.funcType === 'gainStar' && !f.svals.some((sv) => sv.Value > 0)) return null;
     const svs = f.svals.slice(0, levels).map(pickSv);
     const same = svs.every((s) => JSON.stringify(s) === JSON.stringify(svs[0]));
     const o = { t: f.funcType, tg: f.funcTargetType, sv: same ? svs[0] : svs };
@@ -262,6 +265,8 @@ export function makeCompact(triggerSkills) {
       dmg: !!dmgFn, aoe: dmgFn ? dmgFn.tg === 'enemyAll' : false,
     };
     // 보구 사용 후 퇴장: 자신이 죽거나(아라쉬 등), 다른 아군 1기를 제물로 쓴다(진궁)
+    // 스타가 일정 수 이상 있어야 쓸 수 있는 보구(미스 크레인: 20개)
+    if (n.script?.STAR_HIGHER?.length) np.needStar = Math.max(...n.script.STAR_HIGHER);
     const death = fn.find((f) => f.t === 'forceInstantDeath');
     if (death) np.dies = death.tg === 'self' ? 'self' : 'ally';
     return np;

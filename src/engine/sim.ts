@@ -32,6 +32,11 @@ interface State {
   fieldAdd: { trait: number; turn: number }[];
   /** 이번 계산에서 쓴 스킬 수(같은 턴에 쿨타임이 풀린 스킬을 다시 쓰는지 판단) */
   used: number;
+  /**
+   * 이번 턴에 스킬로 얻은 스타. 스타가 있어야 쓸 수 있는 보구의 조건 판정에만 쓴다.
+   * 공격으로 생기는 스타는 확률이라 세지 않고, 스타는 턴마다 카드에 모두 분배되므로 다음 턴으로 넘기지 않는다(불리한 쪽).
+   */
+  stars: number;
   /** 이번 웨이브를 맡고 나면 더 쓸 일이 없는 딜러. 행동 불능이 되는 스킬(꿈의 끝)을 써도 된다. */
   expend: Actor | null;
   /** 웨이브 분담 중 주 딜러가 아닌 딜러의 차례를 준비하고 있는가 */
@@ -254,6 +259,8 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
     allies = allies.filter((a) => (sv.Rate ?? 1000) + g + receiveRate(a, fn) >= 1000);
     if (!allies.length) return;
   }
+  // 스타 획득: 대상 수만큼 얻는 것(조건에 맞는 아군 1기당)과 한 번만 얻는 것이 있다
+  if (fn.t === 'gainStar') { s.stars += v * (sv.MultipleGainStar ? allies.length : Math.min(1, allies.length)); return; }
   if (fn.t === 'gainMultiplyNp') { for (const a of allies) a.gauge = Math.min(npCap(a), a.gauge + Math.floor((a.gauge * v) / 1000)); return; }
   // 다른 아군의 NP를 줄이고, 줄어든 만큼 자신이 얻는다
   if (fn.t === 'absorbNp') { let got = 0; for (const a of allies) { const d = Math.min(a.gauge, v); a.gauge -= d; got += d; } user.gauge = Math.min(npCap(user), user.gauge + got); return; }
@@ -391,6 +398,7 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   a.gauge = 0;
   a.fired = true;
   const leaving: Actor[] = []; // 이 보구로 퇴장하는 아군
+  let toBack = false;          // 보구를 쓴 뒤 자신이 후열 맨 뒤로 물러난다(미스 크레인)
   const pierce = a.buffs.some((b) => b.t === 'pierceInvincible');
   const sureHit = a.buffs.some((b) => b.t === 'breakAvoidance');
   // 공격보다 먼저 즉사가 걸릴 수 있는 적(니토크리스 등): 즉사하면 공격을 맞지 않아 NP가 회수되지 않는다.
@@ -416,6 +424,7 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
       if (victim && !leaving.includes(victim)) leaving.push(victim);
       continue;
     }
+    if (fn.t === 'moveToLastSubmember') { toBack = true; continue; }
     if (!fn.t.startsWith('damageNp')) { applyFn(s, a, fn, a.cfg.npLv - 1, a, oc); continue; }
     const sv = svAt(fn, a.cfg.npLv - 1, oc);
     if (!sv.Value) continue; // 오버차지 단계가 올라야 생기는 추가 공격
@@ -445,7 +454,8 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
         const hd = i === np.dist.length - 1 ? dmg - dealt : Math.floor((dmg * d) / 100);
         dealt += hd;
         hp -= hd;
-        if (!doomed.has(e)) refund += hp <= 0 ? Math.floor(Math.floor(perHit) * 1.5) : Math.floor(perHit);
+        // 오버킬: 이 히트까지 맞고 HP가 0 아래로 내려갔을 때(딱 0이면 아니다)
+        if (!doomed.has(e)) refund += hp < 0 ? Math.floor(Math.floor(perHit) * 1.5) : Math.floor(perHit);
       });
       if (!e.dead) {
         const before = e.bars[0], name = e.def.name;
@@ -473,26 +483,35 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   log?.nps.push(entry);
   if (log) (log.ops ??= []).push(['n', slot(a), chain]);
   for (const v of leaving) leave(s, v, log);
+  if (toBack) leave(s, a, log, true);
 }
 
 /** 전열에서 퇴장시키고 후열 선두를 그 자리에 들인다. 들어온 서번트는 다음 턴부터 행동한다. */
-function leave(s: State, a: Actor, log?: TurnLog) {
+function leave(s: State, a: Actor, log?: TurnLog, toBack = false) {
   const i = s.actors.indexOf(a);
   if (i < 0) return;
   const next = s.bench.shift();
   if (next) s.actors[i] = next; else s.actors.splice(i, 1);
-  if (log) (log.events ??= []).push(next ? `${nameOf(a)} 퇴장 → ${nameOf(next)} 등장` : `${nameOf(a)} 퇴장`);
+  if (!log) return;
+  // toBack: 죽는 것이 아니라 후열 맨 뒤로 물러난다. 계산에 넣지 않는 인연용 서번트가 그 앞에 서 있으므로 다시 나오지 않는 것으로 본다.
+  if (toBack) (log.events ??= []).push(next ? `${nameOf(a)} 후열 맨 뒤로 이동 → ${nameOf(next)} 등장` : `${nameOf(a)} 후열 맨 뒤로 이동 → 후열 선두 서번트 등장`);
+  else (log.events ??= []).push(next ? `${nameOf(a)} 퇴장 → ${nameOf(next)} 등장` : `${nameOf(a)} 퇴장`);
 }
 
 /** 적에게 무적을 거는 보구(오베론)는 같은 턴의 다른 보구를 막으므로 맨 뒤에 쏜다 */
 const blocksLater = (a: Actor) => a.cfg.svt.np!.fn.some((f) => f.tg.startsWith('enemy') && f.b?.some((b) => b.t === 'invincible'));
+
+/** 보구에 필요한 스타 수(없으면 0) */
+const needStar = (a: Actor) => a.cfg.svt.np?.needStar ?? 0;
+/** 카드를 고르는 시점에 보구를 쓸 수 있는가: NP 100% 이상, 스타 조건이 있으면 그만큼의 스타 */
+const npReady = (s: State, a: Actor) => a.gauge >= 10000 && s.stars >= needStar(a);
 
 const dealers = (s: State) => s.actors.filter((a) => a.cfg.role === 'dealer' && a.cfg.svt.np?.dmg && !a.disabled);
 
 /** 준비된 딜러의 보구를 차례로 발동한다. 필드가 비면 남은 보구는 아낀다. */
 function npPhase(s: State, log?: TurnLog) {
   // 보구는 카드를 고르는 시점에 NP가 100%여야 쓸 수 있다: 같은 턴에 먼저 나간 보구가 채워 준 NP로는 쏠 수 없다
-  const order = dealers(s).filter((a) => a.gauge >= 10000).sort((x, y) => Number(blocksLater(x)) - Number(blocksLater(y)));
+  const order = dealers(s).filter((a) => npReady(s, a)).sort((x, y) => Number(blocksLater(x)) - Number(blocksLater(y)));
   let chain = 0;
   for (const a of order) {
     // 앞선 보구의 제물이 되어 이미 퇴장했을 수 있다
@@ -670,7 +689,26 @@ function ensureCharge(s: State, d: Actor, log?: TurnLog): boolean {
 }
 
 function reachable(s: State, d: Actor): boolean {
+  if (needStar(d) && s.stars + available(s).reduce((sum, r) => sum + starsFor(s, r), 0) < needStar(d)) return false;
   return d.gauge + available(s).reduce((sum, r) => sum + chargeFor(r, d), 0) >= 10000;
+}
+
+/** 이 스킬을 지금 쓰면 확정으로 얻는 스타 수 */
+function starsFor(s: State, r: SkillRef): number {
+  if (!skillFns(r).some((f) => f.t === 'gainStar')) return 0;
+  const c = cloneState(s);
+  const a = r.a === s.master ? c.master! : c.actors[s.actors.indexOf(r.a)];
+  const before = c.stars;
+  for (const fn of skillFns(r)) if (fn.t === 'gainStar') applyFn(c, a, fn, skillLvOf(r) - 1, a);
+  return c.stars - before;
+}
+/** 스타가 need개가 될 때까지 스타를 주는 스킬을 쓴다(많이 주는 것부터). 채우지 못하면 false. */
+function ensureStars(s: State, need: number, target: Actor, log?: TurnLog): boolean {
+  if (s.stars >= need) return true;
+  const cands = available(s).map((r) => ({ r, n: starsFor(s, r) })).filter((x) => x.n > 0).sort((x, y) => y.n - x.n);
+  if (s.stars + cands.reduce((n, x) => n + x.n, 0) < need) return false;
+  for (const x of cands) { if (s.stars >= need) break; if (finOk(s, x.r, target)) useSkill(s, x.r, target, log); }
+  return s.stars >= need;
 }
 
 /**
@@ -859,6 +897,7 @@ function endTurn(s: State): boolean {
     a.cd = a.cd.map((c) => Math.max(0, c - 1));
   }
   for (const a of s.bench) a.cd = a.cd.map((c) => Math.max(0, c - 1));
+  s.stars = 0;
   for (const f of s.fieldAdd) if (f.turn > 0) f.turn--;
   s.fieldAdd = s.fieldAdd.filter((f) => f.turn !== 0);
   s.field = s.field.filter((e) => !e.dead);
@@ -898,7 +937,7 @@ function initState(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra 
     actors: front.filter((c) => !c.bench).map(mkActor),
     bench: front.filter((c) => c.bench).map(mkActor),
     field: [], reserve: [], wave: 0, quest, rel, roll: opt.roll, killed: 0, broken: 0,
-    master: opt.mc?.length || opt.commandSpell ? masterActor([...(opt.mc ?? []), ...(opt.commandSpell ? [COMMAND_SPELL] : [])]) : null, cardNp: opt.cardNp ?? 0, fieldAdd: [], used: 0, expend: null, ctx: null as unknown as SkillCtx,
+    master: opt.mc?.length || opt.commandSpell ? masterActor([...(opt.mc ?? []), ...(opt.commandSpell ? [COMMAND_SPELL] : [])]) : null, cardNp: opt.cardNp ?? 0, fieldAdd: [], used: 0, stars: 0, expend: null, ctx: null as unknown as SkillCtx,
   };
   s.ctx = skillCtx(front, quest, opt.mc);
   setLabels(front);
@@ -960,7 +999,7 @@ function fireOrder(list: Actor[]): Actor[] {
 function firePlan(s: State, plan: Actor[], log?: TurnLog) {
   let chain = 0;
   // 카드를 고르는 시점에 NP가 100%인 보구만 쏠 수 있다(같은 턴의 앞선 보구가 채워 준 NP는 소용없다)
-  for (const a of plan.filter((x) => x.gauge >= 10000)) {
+  for (const a of plan.filter((x) => npReady(s, x))) {
     if (!s.actors.includes(a)) continue;
     if (a.cfg.svt.np!.dmg && !alive(s).length) continue;
     fireNp(s, a, log, chain++);
@@ -1024,6 +1063,9 @@ function playPlan(s: State, idx: number[], charge: number[], eager: boolean, all
     if (s.used === before) break;
   }
   if (!plan.every((a) => a.gauge >= 10000)) return false;
+  // 스타가 있어야 쓸 수 있는 보구: 스타를 주는 스킬로 모자란 만큼 채운다
+  const stars = Math.max(0, ...plan.map(needStar));
+  if (stars && !ensureStars(s, stars, target ?? plan[0], log)) return false;
   firePlan(s, plan, log);
   return true;
 }
@@ -1116,7 +1158,7 @@ function replay(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra & {
         for (const o of script[t]) {
           if (o[0] !== 'n') continue;
           const x = onField(o[1]);
-          if (x && x.gauge < 10000) return null;
+          if (x && !npReady(s, x)) return null;
         }
       }
       if (op[0] === 'x') { if (!swapOut(s, entry)) return null; continue; }

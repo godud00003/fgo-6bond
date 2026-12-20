@@ -1,7 +1,7 @@
 export interface Sv {
   Rate?: number; Turn?: number; Count?: number; Value?: number; Value2?: number;
   Correction?: number; Target?: number; TargetRarityList?: number[];
-  TargetList?: number[]; ParamAddMaxCount?: number; AndCheckIndividualityList?: number[]; FieldIndividuality?: number[];
+  TargetList?: number[]; ParamAddMaxCount?: number; MultipleGainStar?: number; AndCheckIndividualityList?: number[]; FieldIndividuality?: number[];
 }
 /** 클래스 스코어 판 하나. sq: 칸 id → [종류(b 버스터·a 아츠·q 퀵 카드 위력, np 보구 위력), 천분율] */
 export interface ClassBoard { id: number; name: string; cls: string[]; sq: Record<string, [string, number]> }
@@ -33,6 +33,8 @@ export interface NP {
   name: string; card: Card; gain: number; dist: number[]; fn: Fn[]; dmg: boolean; aoe: boolean;
   /** 보구 사용 후 퇴장: 'self' 자신이 죽는다, 'ally' 선두의 다른 아군 1기를 제물로 쓴다 */
   dies?: 'self' | 'ally';
+  /** 이 수 이상의 스타가 있어야 쓸 수 있다(카드를 고르는 시점 기준) */
+  needStar?: number;
 }
 export interface Servant {
   id: number; no: number; name: string; cls: string; rarity: number; cost: number; attr: string;
