@@ -40,6 +40,8 @@ interface State {
   stars: number;
   /** 이번 턴의 보구 효과로 얻은 스타: 다음 턴에 쓸 수 있다 */
   starsNext: number;
+  /** 기록을 재생하는 중: 디메리트를 막는 스킬을 알아서 끼워 쓰지 않는다(기록에 이미 들어 있다) */
+  noAid?: boolean;
   /** 이번 웨이브를 맡고 나면 더 쓸 일이 없는 딜러. 행동 불능이 되는 스킬(꿈의 끝)을 써도 된다. */
   expend: Actor | null;
   /** 웨이브 분담 중 주 딜러가 아닌 딜러의 차례를 준비하고 있는가 */
@@ -253,7 +255,7 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
     return;
   }
   // 상태 해제: 세어서 쓴 상태(tv 특성의 버프)를 지운다
-  if (fn.t === 'subState') { const list = fn.tv ?? []; for (const a of allies) a.buffs = a.buffs.filter((b) => !b.d.v?.some((x) => list.includes(x))); return; }
+  if (fn.t === 'subState') { const list = fn.tv ?? []; for (const a of allies) a.buffs = a.buffs.filter((b) => (!!fn.cl && (!!b.d.fc || b.turn === -1)) || !b.d.v?.some((x) => list.includes(x))); return; }
   if (fn.tv?.length) {
     // 대상 조건: 서번트의 특성이나 걸려 있는 상태의 특성(예: [근성] 상태인 아군)
     const has = (traits: number[], buffs: Buff[]) => fn.tv!.some((t) => traits.includes(t) || buffs.some((b) => b.d.v?.includes(t)));
@@ -281,7 +283,7 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
       if (d.t === 'fieldIndividuality') s.fieldBuff = true;
       // 특성 조건이 붙은 버프는 보유자나 필드가 그 특성을 가질 때만 건다
       const ok = (a: Actor) => !d.si?.length || d.si.some((t) => actorTraits(a).includes(t) || field.includes(t) || a.buffs.some((b) => b.d.v?.includes(t)));
-      for (const a of allies) if (ok(a)) a.buffs.push(mk());
+      for (const a of allies) if (ok(a) && !warded(a, d)) a.buffs.push(mk());
       for (const e of enemies) e.buffs.push(mk());
     }
   }
@@ -398,6 +400,12 @@ function bonusDamageFns(np: NP): Fn[] {
 /** chain: 이번 턴에 앞서 쏜 보구의 수. 보구를 이어 쏘면 뒤의 것일수록 오버차지가 1단계씩 오른다. */
 function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   const np = a.cfg.svt.np!;
+  // 보구를 쓰면 다음 턴까지 자신이 스턴되는 디메리트(프랑켄슈타인 등): 쓸 수 있는 약화 무효를 먼저 건다
+  if (!s.noAid) for (const f of np.fn) for (const b of f.b ?? []) {
+    if (!locksNp(b) || b.fc || !b.v || f.tg !== 'self' || (pickLv(f.sv, 0).Turn ?? 1) <= 1 || wardOf(a, b)) continue;
+    const sh = aidFor(s, a, b.v, 'shield');
+    if (sh) useSkill(s, sh, a, log);
+  }
   // 오버차지: NP 100%마다 1단계(최대 3) + 보구 연계 순서 + 오버차지 UP 버프, 최대 5단계
   const oc = Math.max(1, Math.min(5, Math.min(3, Math.floor(a.gauge / 10000)) + chain + a.buffs.reduce((n, b) => n + (b.t === 'upChagetd' ? b.val : 0), 0)));
   const entry = { who: nameOf(a), np: np.name, hits: [] as TurnLog['nps'][0]['hits'], refund: 0 };
@@ -521,13 +529,60 @@ const blocksLater = (a: Actor) => a.cfg.svt.np!.fn.some((f) => f.tg.startsWith('
 /** 보구에 필요한 스타 수(없으면 0) */
 const needStar = (a: Actor) => a.cfg.svt.np?.needStar ?? 0;
 /** 카드를 고르는 시점에 보구를 쓸 수 있는가: NP 100% 이상, 스타 조건이 있으면 그만큼의 스타 */
-const npReady = (s: State, a: Actor) => a.gauge >= 10000 && s.stars >= needStar(a);
+const npReady = (s: State, a: Actor) => a.gauge >= 10000 && !npBlocked(a) && s.stars >= needStar(a);
+/** 스턴이나 보구 봉인으로 이번 턴에 보구를 쓸 수 없다(스킬·보구의 디메리트) */
+const npBlocked = (a: Actor) => a.buffs.some((b) => b.t === 'stun' || b.t === 'sealNp');
+/** 스턴이나 스킬 봉인으로 이번 턴에 스킬을 쓸 수 없다 */
+const skillBlocked = (a: Actor) => a.buffs.some((b) => b.t === 'stun' || b.t === 'sealSkill');
+const locksNp = (b: BuffDef) => b.t === 'stun' || b.t === 'sealNp';
+/** 효과 f를 user가 target을 골라 썼을 때 who에게 걸리는가 */
+const covers = (f: Fn, user: Actor, target: Actor, who: Actor) => (f.tg === 'self' ? user === who : f.tg === 'ptOther' || f.tg === 'ptOtherFull' ? user !== who : f.tg === 'ptOne' ? target === who : f.tg === 'ptAll' || f.tg === 'ptFull');
+/** a가 약화 무효 등으로 상태 d를 막는가(막으면 횟수를 쓴다) */
+const wardOf = (a: Actor, d: { v?: number[]; fc?: number }) => (d.fc || !d.v ? undefined : a.buffs.find((b) => b.t === 'avoidState' && b.count !== 0 && b.d.im?.some((t) => d.v!.includes(t))));
+function warded(a: Actor, d: { v?: number[]; fc?: number }): boolean {
+  const w = wardOf(a, d);
+  if (!w) return false;
+  if (w.count > 0) w.count--;
+  return true;
+}
+/** who의 디메리트(특성 v)를 막아 주거나(shield: 약화 무효) 지워 주는(cleanse: 약화 해제) 지금 쓸 수 있는 스킬 */
+function aidFor(s: State, who: Actor, v: number[], kind: 'shield' | 'cleanse', except?: SkillRef): SkillRef | undefined {
+  return available(s).find((r) => !(except && r.a === except.a && r.i === except.i)
+    && !skillFns(r).some((f) => f.b?.some(locksNp))
+    && skillFns(r).some((f) => covers(f, r.a, who, who) && (kind === 'shield'
+      ? !!f.b?.some((b) => b.t === 'avoidState' && b.im?.some((t) => v.includes(t)))
+      : f.t === 'subState' && !!f.cl && !!f.tv?.some((t) => v.includes(t)))));
+}
+/**
+ * 이 스킬을 쓰면 target이 이번 턴에 보구를 쓸 수 없게 되는가(자신을 스턴·보구 봉인하는 디메리트).
+ * 이미 약화 무효가 걸려 있거나, 약화 무효·약화 해제 스킬을 쓸 수 있으면 막히지 않는다.
+ */
+function blocksNp(r: SkillRef, target: Actor, s?: State): boolean {
+  for (const f of skillFns(r)) for (const b of f.b ?? []) {
+    if (!locksNp(b) || !covers(f, r.a, target, target)) continue;
+    if (!s || s.noAid || b.fc || !b.v) return true;
+    if (wardOf(target, b) || aidFor(s, target, b.v, 'shield', r) || aidFor(s, target, b.v, 'cleanse', r)) continue;
+    return true;
+  }
+  return false;
+}
+/** 스턴·보구 봉인이 걸린 a를 약화 해제 스킬로 풀어 준다(쓸 수 있는 것이 있을 때) */
+function unblock(s: State, a: Actor, log?: TurnLog) {
+  if (s.noAid || !npBlocked(a)) return;
+  const v = a.buffs.filter((b) => locksNp(b.d) && !b.d.fc).flatMap((b) => b.d.v ?? []);
+  if (a.buffs.some((b) => locksNp(b.d) && (b.d.fc || !b.d.v))) return; // 지울 수 없는 것이 섞여 있다
+  const r = aidFor(s, a, v, 'cleanse');
+  if (r) useSkill(s, r, a, log);
+}
+/** a가 스턴·보구 봉인으로 막혀 있고 풀어 줄 스킬도 없다 */
+const stuck = (s: State, a: Actor) => npBlocked(a) && (s.noAid || a.buffs.some((b) => locksNp(b.d) && (b.d.fc || !b.d.v)) || !aidFor(s, a, a.buffs.filter((b) => locksNp(b.d)).flatMap((b) => b.d.v ?? []), 'cleanse'));
 
 const dealers = (s: State) => s.actors.filter((a) => a.cfg.role === 'dealer' && a.cfg.svt.np?.dmg && !a.disabled);
 
 /** 준비된 딜러의 보구를 차례로 발동한다. 필드가 비면 남은 보구는 아낀다. */
 function npPhase(s: State, log?: TurnLog) {
   // 보구는 카드를 고르는 시점에 NP가 100%여야 쓸 수 있다: 같은 턴에 먼저 나간 보구가 채워 준 NP로는 쏠 수 없다
+  for (const a of dealers(s)) if (a.gauge >= 10000) unblock(s, a, log);
   const order = dealers(s).filter((a) => npReady(s, a)).sort((x, y) => Number(blocksLater(x)) - Number(blocksLater(y)));
   let chain = 0;
   for (const a of order) {
@@ -545,7 +600,8 @@ function wouldClear(s: State): boolean {
 interface SkillRef { a: Actor; i: number }
 const skillFns = (r: SkillRef) => r.a.cfg.svt.skills[r.i].fn;
 const skillLvOf = (r: SkillRef) => r.a.cfg.skillLvs?.[r.i] ?? r.a.cfg.skillLv;
-function chargeFor(r: SkillRef, target: Actor): number {
+function chargeFor(r: SkillRef, target: Actor, s?: State): number {
+  if (blocksNp(r, target, s)) return 0; // NP를 채워도 이번 턴에는 보구를 쓸 수 없다
   let sum = 0;
   for (const fn of skillFns(r)) {
     if (fn.t !== 'gainNp') continue;
@@ -632,6 +688,7 @@ function buffFits(s: State, d: BuffDef, a: Actor): boolean {
  * 방어·회복처럼 계산에 들어가지 않는 효과만 있는 스킬은 쓰지 않는다.
  */
 function useful(s: State, r: SkillRef, target: Actor): boolean {
+  if (blocksNp(r, target, s)) return false;
   if (s.ctx.stateful) return true;
   const lv = skillLvOf(r) - 1;
   for (const fn of skillFns(r)) {
@@ -660,7 +717,12 @@ function useful(s: State, r: SkillRef, target: Actor): boolean {
 const buffSkills = (s: State, target: Actor) => {
   // 스타를 소비하는 스킬(쿠쿨칸)을 쓸 수 있는데 스타가 모자라면, 스타를 주는 스킬도 쓸모가 있다
   const wantStar = s.actors.some((a) => !a.disabled && a.cfg.svt.skills.some((k, i) => !!k.star && a.cd[i] === 0 && s.stars < k.star));
-  return available(s).filter((r) => (hasBuff(r) && useful(s, r, target)) || (wantStar && givesStar(r)));
+  // 디메리트를 막거나 지우는 데 필요한 약화 무효·약화 해제 스킬은 버프용으로 먼저 써 버리지 않는다(필요한 때 끼워 쓴다)
+  const all = available(s);
+  const lockV = s.noAid ? [] : all.flatMap((r) => skillFns(r).flatMap((f) => (f.b ?? []).filter((b) => locksNp(b) && !b.fc && !!b.v && covers(f, r.a, target, target)).flatMap((b) => b.v!)));
+  const aid = (r: SkillRef) => lockV.length > 0 && !skillFns(r).some((f) => f.b?.some(locksNp))
+    && skillFns(r).some((f) => (f.t === 'subState' && !!f.cl && !!f.tv?.some((t) => lockV.includes(t))) || !!f.b?.some((b) => b.t === 'avoidState' && b.im?.some((t) => lockV.includes(t))));
+  return all.filter((r) => !aid(r) && ((hasBuff(r) && useful(s, r, target)) || (wantStar && givesStar(r))));
 };
 const givesStar = (r: SkillRef) => skillFns(r).some((f) => f.t === 'gainStar' && !f.st);
 
@@ -668,7 +730,7 @@ function available(s: State): SkillRef[] {
   const out: SkillRef[] = [];
   // 앞 웨이브를 다른 딜러에게 맡길 때는 마술예장 스킬을 아껴 둔다(주 딜러의 마지막 웨이브에 쓴다)
   for (const a of s.master && !s.expendPhase ? [...s.actors, s.master] : s.actors) {
-    if (a.disabled) continue;
+    if (a.disabled || skillBlocked(a)) continue;
     a.cfg.svt.skills.forEach((sk, i) => {
       if (a.cd[i] !== 0) return;
       const lv = a.cfg.skillLvs?.[i] ?? a.cfg.skillLv;
@@ -680,7 +742,16 @@ function available(s: State): SkillRef[] {
   return out;
 }
 function useSkill(s: State, r: SkillRef, target: Actor, log?: TurnLog) {
+  // 스킬을 쓰는 도중에 스턴·스킬 봉인이 걸린 서번트의 남은 스킬은 쓸 수 없다
+  if (skillBlocked(r.a)) return;
   const sk = r.a.cfg.svt.skills[r.i];
+  // 자신·대상의 보구를 막는 디메리트가 있는 스킬: 쓸 수 있는 약화 무효를 먼저 걸고, 걸린 뒤에는 약화 해제로 푼다
+  const locked = s.noAid ? [] : [...new Set([target, r.a])].filter((who) => who !== s.master && !!who.cfg.svt.np?.dmg && sk.fn.some((f) => covers(f, r.a, target, who) && f.b?.some((b) => locksNp(b) && !b.fc && !!b.v)));
+  for (const who of locked) for (const f of sk.fn) for (const b of f.b ?? []) {
+    if (!locksNp(b) || b.fc || !b.v || !covers(f, r.a, target, who) || wardOf(who, b)) continue;
+    const sh = aidFor(s, who, b.v, 'shield', r);
+    if (sh) useSkill(s, sh, who, log);
+  }
   const lv = skillLvOf(r);
   // 스타를 소비하는 추가 효과: 스타가 충분하면 소비하고 붙인다
   const pay = !!sk.star && s.stars >= sk.star;
@@ -693,13 +764,15 @@ function useSkill(s: State, r: SkillRef, target: Actor, log?: TurnLog) {
   const needsTarget = sk.fn.some((f) => f.tg === 'ptOne');
   log?.skills.push({ who: nameOf(r.a), skill: sk === COMMAND_SPELL ? sk.name : `${sk.name}(${r.i + 1}스)`, target: needsTarget ? nameOf(target) : undefined });
   if (log) (log.ops ??= []).push(['s', slot(r.a), r.i, slot(target)]);
+  for (const who of locked) unblock(s, who, log);
 }
 
 /** 낭비가 가장 적은 NP 충전 스킬 조합으로 대상의 게이지를 100%까지 채운다. */
 function ensureCharge(s: State, d: Actor, log?: TurnLog): boolean {
+  if (stuck(s, d)) return false; // 스턴·보구 봉인 중에는 채워도 쏠 수 없다
   const need = 10000 - d.gauge;
   if (need <= 0) return true;
-  const cands = available(s).map((r) => ({ r, c: chargeFor(r, d) })).filter((x) => x.c > 0).slice(0, 10);
+  const cands = available(s).map((r) => ({ r, c: chargeFor(r, d, s) })).filter((x) => x.c > 0).slice(0, 10);
   let bestMask = -1, bestSum = Infinity, bestN = Infinity;
   for (let mask = 1; mask < 1 << cands.length; mask++) {
     let sum = 0, n = 0;
@@ -714,8 +787,9 @@ function ensureCharge(s: State, d: Actor, log?: TurnLog): boolean {
 }
 
 function reachable(s: State, d: Actor): boolean {
+  if (stuck(s, d)) return false;
   if (needStar(d) && s.stars + available(s).reduce((sum, r) => sum + starsFor(s, r), 0) < needStar(d)) return false;
-  return d.gauge + available(s).reduce((sum, r) => sum + chargeFor(r, d), 0) >= 10000;
+  return d.gauge + available(s).reduce((sum, r) => sum + chargeFor(r, d, s), 0) >= 10000;
 }
 
 /** 이 스킬을 지금 쓰면 확정으로 얻는 스타 수 */
@@ -782,7 +856,8 @@ const helps = (r: SkillRef, c: Actor) => r.a === c || skillFns(r).some((f) => f.
 /** c 혼자 보구를 쏴서 지금 필드를 비울 수 있는가 */
 function clearsAlone(s: State, i: number): boolean {
   const c = cloneState(s);
-  if (c.actors[i].gauge < 10000) return false;
+  unblock(c, c.actors[i]);
+  if (c.actors[i].gauge < 10000 || npBlocked(c.actors[i])) return false;
   fireNp(c, c.actors[i]);
   return !alive(c).length;
 }
@@ -844,7 +919,9 @@ const skillOrder = (s: State, list: SkillRef[], d: Actor) => {
     || (wantsField && skillFns(r).some((f) => f.t === 'addFieldChangeToField' || f.b?.some((b) => b.t === 'fieldIndividuality')) && !skillFns(r).some((f) => f.qtv?.length))
     || (wantsRate && skillFns(r).some((f) => f.b?.some((b) => b.t === 'upGrantstate' || b.t === 'downTolerance')) && !hasChance(r.a.cfg.svt.skills[r.i]))
     || (wantsStar && givesStar(r) && !r.a.cfg.svt.skills[r.i].star));
-  return out.sort((x, y) => first(y) - first(x) || Number(shortens(x)) - Number(shortens(y)) || Number(hasCharge(x)) - Number(hasCharge(y)) || Number(y.a === d) - Number(x.a === d));
+  // 스킬 봉인을 거는 스킬(디메리트)은 다른 스킬을 다 쓴 뒤에 쓴다
+  const seals = (r: SkillRef) => Number(skillFns(r).some((f) => f.b?.some((b) => b.t === 'sealSkill' || b.t === 'stun')));
+  return out.sort((x, y) => seals(x) - seals(y) || first(y) - first(x) || Number(shortens(x)) - Number(shortens(y)) || Number(hasCharge(x)) - Number(hasCharge(y)) || Number(y.a === d) - Number(x.a === d));
 };
 const needsCache = new WeakMap<Skill, number[]>(), givesCache = new WeakMap<Skill, number[]>(), chanceCache = new WeakMap<Skill, boolean>();
 /** 확률로 걸리는 버프가 있는 스킬인가 */
@@ -886,7 +963,7 @@ function playTurn(s: State, mode: SimMode, log: TurnLog) {
       if (wouldClear(s)) break;
       ensureCharge(s, d, log);
     }
-    const ready = ds.find((d) => d.gauge >= 10000);
+    const ready = ds.find((d) => d.gauge >= 10000 && !npBlocked(d));
     if (ready) {
       for (const r of order(buffSkills(s, ready), ready)) {
         if (wouldClear(s)) break;
@@ -900,7 +977,8 @@ function playTurn(s: State, mode: SimMode, log: TurnLog) {
   npPhase(s, log);
 }
 
-function endTurn(s: State): boolean {
+function endTurn(s: State, log?: TurnLog): boolean {
+  const dying: Actor[] = [];
   if (s.master) s.master.cd = s.master.cd.map((c) => Math.max(0, c - 1));
   for (const a of s.actors) {
     if (!a.fired && s.cardNp) a.gauge = Math.min(npCap(a), a.gauge + s.cardNp);
@@ -920,11 +998,18 @@ function endTurn(s: State): boolean {
     }
     // 강화 해제: 패시브(무기한)만 남긴다
     if (clear) a.buffs = a.buffs.filter((b) => b.turn === -1 && b.count === -1 && b.t !== 'turnEnd');
+    // 지연 발동 디메리트: 정해진 턴이 끝날 때 스턴(다음 턴부터 행동 불능)이나 즉사가 온다
+    const due = a.buffs.filter((b) => b.t === 'delay' && b.turn === 1 && b.d.dl);
     for (const b of a.buffs) if (b.turn > 0) b.turn--;
     a.buffs = a.buffs.filter((b) => b.turn !== 0 && b.count !== 0);
+    for (const b of due) {
+      if (b.d.dl!.fx === 'die') { if (!dying.includes(a)) dying.push(a); }
+      else if (!warded(a, b.d.dl!)) a.buffs.push({ t: 'stun', val: 0, turn: b.d.dl!.turn ?? 1, count: -1, d: { t: 'stun', v: b.d.dl!.v, fc: b.d.dl!.fc } });
+    }
     a.cd = a.cd.map((c) => Math.max(0, c - 1));
   }
   for (const a of s.bench) a.cd = a.cd.map((c) => Math.max(0, c - 1));
+  for (const a of dying) leave(s, a, log);
   s.stars = s.starsNext;
   s.starsNext = 0;
   for (const f of s.fieldAdd) if (f.turn > 0) f.turn--;
@@ -1001,7 +1086,7 @@ export function simulate(front: ActorCfg[], quest: QuestData, rel: Rel, opt: Sim
     const entry: TurnLog = { turn, wave: s.wave + 1, skills: [], nps: [] };
     playTurn(s, opt.mode, entry);
     log.push(entry);
-    if (endTurn(s)) return { cleared: true, turns: turn, killed: s.killed, total, log, broken: s.broken, bars };
+    if (endTurn(s, entry)) return { cleared: true, turns: turn, killed: s.killed, total, log, broken: s.broken, bars };
   }
   return { cleared: false, turns: opt.maxTurns, killed: s.killed, total, log, broken: s.broken, bars };
 }
@@ -1028,6 +1113,7 @@ function fireOrder(list: Actor[]): Actor[] {
 function firePlan(s: State, plan: Actor[], log?: TurnLog) {
   let chain = 0;
   // 카드를 고르는 시점에 NP가 100%인 보구만 쏠 수 있다(같은 턴의 앞선 보구가 채워 준 NP는 소용없다)
+  for (const a of plan) if (a.gauge >= 10000) unblock(s, a, log);
   for (const a of plan.filter((x) => npReady(s, x))) {
     if (!s.actors.includes(a)) continue;
     if (a.cfg.svt.np!.dmg && !alive(s).length) continue;
@@ -1045,7 +1131,7 @@ function* permutations(a: number[]): Generator<number[]> {
 }
 /** 계획한 서번트 전원의 NP를 채울 수 있는 충전 순서를 찾는다(없으면 null). 상태는 바꾸지 않는다. */
 function chargeOrder(s: State, idx: number[]): number[] | null {
-  if (idx.every((i) => s.actors[i].gauge >= 10000)) return idx;
+  if (idx.every((i) => s.actors[i].gauge >= 10000 && !npBlocked(s.actors[i]))) return idx;
   // 쓸 수 있는 충전을 다 합쳐도 모자라면 순서를 따질 것도 없다
   const plan = idx.map((i) => s.actors[i]);
   let need = 0, pool = 0;
@@ -1082,7 +1168,8 @@ function playPlan(s: State, idx: number[], charge: number[], eager: boolean, all
   for (let pass = 0; pass < 3; pass++) {
     const before = s.used;
     for (const i of charge) ensureCharge(s, s.actors[i], log);
-    if (target && plan.every((a) => a.gauge >= 10000)) {
+    for (const a of plan) if (a.gauge >= 10000) unblock(s, a, log);
+    if (target && plan.every((a) => a.gauge >= 10000 && !npBlocked(a))) {
       for (const r of skillOrder(s, buffSkills(s, target), target)) {
         if (!allIn && planClears(s, idx)) { if (note) note.spared = true; break; }
         if (shortens(r) && !skillFns(r).some((f) => f.b || f.t !== 'shortenSkill') && !target.cd.some((c) => c > 0) && !s.actors.some((a) => a !== target && a.cd.some((c) => c > 0))) continue;
@@ -1091,7 +1178,7 @@ function playPlan(s: State, idx: number[], charge: number[], eager: boolean, all
     }
     if (s.used === before) break;
   }
-  if (!plan.every((a) => a.gauge >= 10000)) return false;
+  if (!plan.every((a) => a.gauge >= 10000 && !npBlocked(a))) return false;
   // 스타가 있어야 쓸 수 있는 보구: 스타를 주는 스킬로 모자란 만큼 채운다
   const stars = Math.max(0, ...plan.map(needStar));
   if (stars && !ensureStars(s, stars, target ?? plan[0], log)) return false;
@@ -1150,7 +1237,7 @@ export function simulatePlan(front: ActorCfg[], quest: QuestData, rel: Rel, opt:
         const entry: TurnLog = { ...head, skills: head.skills.slice(), nps: [], events: head.events?.slice(), ops: head.ops?.slice() };
         if (!playPlan(c, idx, charge, eager, allIn, entry, note)) continue;
         const next = [...log, entry];
-        if (endTurn(c)) return { cleared: true, turns: turn, killed: c.killed, total, log: next, broken: c.broken, bars };
+        if (endTurn(c, entry)) return { cleared: true, turns: turn, killed: c.killed, total, log: next, broken: c.broken, bars };
         if (limit - turn < waves - c.wave) continue;
         const r = go(c, turn + 1, limit, next, p);
         if (r || budget < 0) return r;
@@ -1173,6 +1260,7 @@ export function simulatePlan(front: ActorCfg[], quest: QuestData, rel: Rel, opt:
 /** 턴별 행동 목록을 그대로 실행한다. 할 수 없는 행동이 있거나 클리어하지 못하면 null. */
 function replay(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra & { roll: number }, script: Op[][]): SimResult | null {
   const s = initState(front, quest, rel, opt);
+  s.noAid = true;
   const total = countTotal(quest), bars = countBars(quest);
   if (!total) return null;
   loadWave(s);
@@ -1194,7 +1282,7 @@ function replay(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra & {
       const a = onField(op[1]);
       if (!a || a.disabled) return null;
       if (op[0] === 'n') {
-        if (a.gauge < 10000) return null;
+        if (a.gauge < 10000 || npBlocked(a)) return null;
         if (a.cfg.svt.np!.dmg && !alive(s).length) continue;
         fireNp(s, a, entry, op[2]);
         continue;
@@ -1204,7 +1292,7 @@ function replay(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra & {
       useSkill(s, { a, i: op[2] }, target, entry);
     }
     log.push(entry);
-    if (endTurn(s)) return { cleared: true, turns: t + 1, killed: s.killed, total, log, broken: s.broken, bars };
+    if (endTurn(s, entry)) return { cleared: true, turns: t + 1, killed: s.killed, total, log, broken: s.broken, bars };
   }
   return null;
 }

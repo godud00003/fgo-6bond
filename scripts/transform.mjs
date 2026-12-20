@@ -84,6 +84,8 @@ export function triggerSkillIds(rawServants) {
       if ((f.buffs || []).some((b) => b.type === 'selfturnendFunction') && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
       // 보구로 공격한 뒤 발동하는 효과(수영복 클로에의 [원고 완성] 부여)
       if (f.funcTargetTeam !== 'enemy' && (f.buffs || []).some(afterNpBuff) && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
+      // 몇 턴 뒤 발동하는 효과(자신의 스턴·즉사 같은 디메리트)
+      if (f.funcTargetTeam !== 'enemy' && !/^enemy/.test(f.funcTargetType) && (f.buffs || []).some((b) => b.type === 'delayFunction') && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
     }
   }
   return [...need];
@@ -166,6 +168,24 @@ export function makeCompact(triggerSkills) {
     }
     return null;
   }
+  /** 지연 발동 효과 중 보유자 자신에게 오는 디메리트: 스턴·수면(행동 불능), 즉사. 근성이 함께 걸리는 즉사는 살아남으므로 뺀다. */
+  function delayFx(id) {
+    const fns = triggerSkills?.[id]?.functions || [];
+    const self = fns.filter((f) => f.funcTargetTeam !== 'enemy' && f.funcTargetType === 'self');
+    const stun = self.find((f) => (f.buffs || []).some((b) => b.type === 'donotAct'));
+    if (stun) {
+      const sv = stun.svals?.[0] || {}, t = sv.Turn ?? -1;
+      const o = { fx: 'stun', turn: t < 0 ? 99 : t, v: ids(stun.buffs.find((b) => b.type === 'donotAct').vals) };
+      if (sv.ForceAddState) o.fc = 1; // 약화 무효로 막을 수 없고 해제되지 않는다
+      return o;
+    }
+    if (self.some((f) => f.funcType === 'forceInstantDeath') && !self.some((f) => (f.buffs || []).some((b) => b.type === 'guts'))) return { fx: 'die' };
+    return null;
+  }
+  // 아군에게 걸리는 행동 제한(스킬·보구의 디메리트): 스턴, 보구 봉인, 스킬 봉인
+  // 약화 해제가 지우는 특성: 약화 전반, 스턴, 보구 봉인, 스킬 봉인
+  const CLEANSE = new Set([3005, 3014, 3020, 3025]);
+  const LOCKS = { donotAct: 'stun', donotNoble: 'sealNp', donotSkill: 'sealSkill' };
   // 수만큼 NP를 채우는 효과: 세는 특성 목록이 functvals가 아니라 traitVals에 들어 있다
   const COUNT_FN = new Set(['gainNpBuffIndividualSum', 'gainNpIndividualSum', 'gainNpTargetSum']);
   const DAMAGE = new Set([
@@ -209,6 +229,13 @@ export function makeCompact(triggerSkills) {
         return o;
       });
       buffs.push(...turnEnd);
+      // 약화 무효 등: 디메리트(스턴·봉인)를 막는 데 쓴다. im은 막는 상태의 특성이다.
+      if (!toEnemy && (f.svals[0]?.Rate ?? 0) >= 1000) for (const b of f.buffs) if (b.type === 'avoidState' && b.ckOpIndv?.length) buffs.push({ t: 'avoidState', im: ids(b.ckOpIndv) });
+      // 디메리트: 확정으로 걸리는 것만 옮긴다(확률인 것은 걸리지 않는 것으로 본다)
+      if (!toEnemy && (f.svals[0]?.Rate ?? 0) >= 1000) for (const b of f.buffs) {
+        if (LOCKS[b.type]) buffs.push({ t: LOCKS[b.type], v: ids(b.vals), ...(f.svals[0]?.ForceAddState ? { fc: 1 } : {}) });
+        else if (b.type === 'delayFunction') { const dl = delayFx(f.svals[0]?.Value); if (dl) buffs.push({ t: 'delay', dl }); }
+      }
       if (!toEnemy) for (const b of f.buffs) if (afterNpBuff(b)) { const an = afterNpFx(f.svals[0]?.Value); if (an) buffs.push({ t: 'afterNp', an }); }
       if (!buffs.length) return null;
     } else if (f.funcType === 'gainNpFromTargets') {
@@ -218,8 +245,12 @@ export function makeCompact(triggerSkills) {
       return { t: 'absorbNp', tg: dep.funcTargetType, sv: f.svals.slice(0, levels).map((sv) => ({ Rate: sv.Rate, Value: sv.DependFuncVals?.Value ?? 0 }))[levels - 1] ?? { Value: 0 } };
     } else if (f.funcType === 'subState') {
       // 상태 해제: 같은 스킬이 그 상태의 수를 세어 NP를 채울 때만 남긴다(compactSkill에서 가린다)
-      if (np || !f.traitVals?.length) return null;
-      return { t: 'subState', tg: f.funcTargetType, sv: { Rate: f.svals[0]?.Rate ?? 0 }, tv: ids(f.traitVals) };
+      if (!f.traitVals?.length) return null;
+      const tv = ids(f.traitVals);
+      // 아군의 약화 해제(cl): 스턴·봉인 같은 디메리트를 지운다
+      const cleanse = !/^enemy/.test(f.funcTargetType) && tv.some((t) => CLEANSE.has(t)) && (f.svals[0]?.Rate ?? 0) >= 1000;
+      if (np && !cleanse) return null;
+      return { t: 'subState', tg: f.funcTargetType, sv: { Rate: f.svals[0]?.Rate ?? 0 }, tv, ...(cleanse ? { cl: 1 } : {}) };
     } else if (!isDamage && !PLAIN_FN.has(f.funcType)) {
       return null;
     }
@@ -280,13 +311,15 @@ export function makeCompact(triggerSkills) {
     const o = { name: k.name, cd: k.coolDown, fn: blocked ? [] : pickSelection(k.functions.map((f) => tag(compactFn(f, levels))).filter(Boolean)) };
     // 세어서 쓴 상태만 해제한다: 그 밖의 해제(약화 해제 등)는 계산과 무관하다
     const counted = new Set(o.fn.filter((f) => f.t === 'gainNpBuffIndividualSum').flatMap((f) => f.tv || []));
-    o.fn = o.fn.filter((f) => f.t !== 'subState' || f.tv.some((t) => counted.has(t)));
+    o.fn = o.fn.filter((f) => f.t !== 'subState' || f.cl || f.tv.some((t) => counted.has(t)));
     const cost = Math.max(0, ...o.fn.map((f) => f.st || 0));
     if (cost) o.star = cost;
     if (sc.battleStartRemainingTurn) o.init = sc.battleStartRemainingTurn; // 배틀 개시 시 바로 쓸 수 없는 스킬의 선쿨타임
     if (sc.NP_HIGHER) o.needNp = sc.NP_HIGHER;                             // NP가 일정 % 이상이어야 쓸 수 있는 스킬
     // 대상을 턴 종료 후 행동 불능으로 만드는 스킬(오베론의 꿈의 끝): 마무리용으로만 써야 한다
     if (o.fn.some((f) => (f.b || []).some((b) => (b.te || []).some((x) => x.t === 'disable')))) o.fin = true;
+    // 쓴 턴이 끝나면 자신이 즉사하는 스킬(하베트롯 3스)도 마찬가지다
+    if (o.fn.some((f) => f.tg === 'self' && (f.b || []).some((b) => b.dl?.fx === 'die') && [f.sv].flat().every((v) => (v.Turn ?? 1) <= 1))) o.fin = true;
     return o;
   }
 
@@ -294,7 +327,10 @@ export function makeCompact(triggerSkills) {
   function compactNp(n) {
     const all = n.functions.map((f) => compactFn(f, 5, true)).filter(Boolean);
     // 즉사는 그 뒤에 공격이 이어질 때만 남긴다(공격 뒤의 즉사는 NP 회수와 무관하다)
-    const fn = all.filter((f, i) => f.t !== 'instantDeath' || all.slice(i + 1).some((x) => DAMAGE.has(x.t)));
+    let fn = all.filter((f, i) => f.t !== 'instantDeath' || all.slice(i + 1).some((x) => DAMAGE.has(x.t)));
+    // 디메리트만 남은 보구는 효과가 없는 보구로 둔다(쓸 이유가 없다)
+    const demerit = (f) => !!f.b && f.b.every((b) => ['stun', 'sealNp', 'sealSkill', 'delay'].includes(b.t));
+    if (fn.every(demerit)) fn = [];
     const dmgFn = fn.find((f) => DAMAGE.has(f.t));
     const np = {
       name: n.name, card: { 1: 'arts', 2: 'buster', 3: 'quick' }[n.card] || n.card, gain: n.npGain.np[0], dist: n.npDistribution, fn,

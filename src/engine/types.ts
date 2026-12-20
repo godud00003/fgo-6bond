@@ -13,6 +13,12 @@ export interface BuffDef {
   si?: number[];
   /** t가 'turnEnd'일 때: 턴 종료 시 보유자에게 일어나는 일 */
   te?: { t: 'lossNp' | 'gainNp' | 'clear' | 'disable'; v?: number }[];
+  /** t가 'delay'일 때: 버프의 턴 수가 지난 뒤(그 턴이 끝날 때) 보유자에게 일어나는 일. stun은 turn턴 동안 행동 불능, die는 퇴장. */
+  dl?: { fx: 'stun' | 'die'; turn?: number; v?: number[]; fc?: number };
+  /** t가 'avoidState'일 때: 막는 상태의 특성(약화 무효는 약화 전반) */
+  im?: number[];
+  /** 약화 무효로 막을 수 없고 해제도 되지 않는 디메리트 */
+  fc?: number;
   /** t가 'afterNp'일 때: 보구로 공격한 뒤 보유자에게 붙는 상태(특성 v, 지속 turn·count). 수를 세는 효과의 재료다. */
   an?: { v: number[]; turn: number; count: number };
 }
@@ -22,6 +28,8 @@ export interface Fn {
   oc?: (Sv | Sv[])[];
   /** 스타를 이만큼 소비해야 붙는 추가 효과(스킬의 star만큼 한 번 소비하면 그 스킬의 st 효과가 모두 붙는다) */
   st?: number;
+  /** 상태 해제(subState) 중 아군의 약화 해제 */
+  cl?: number;
 }
 export interface Skill {
   name: string; cd: number[]; fn: Fn[];
