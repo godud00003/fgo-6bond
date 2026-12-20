@@ -200,8 +200,62 @@ export function makeCompact(triggerSkills) {
     return o;
   }
 
-  function compactFn(f, levels, np = false) {
+  /**
+   * 효과 1개를 변환한다. pos: 원본 스킬·보구 안에서의 순번(1부터). 조건부·무작위 효과는 순번이 있어야 가려낼 수 있으므로
+   * 순번 없이 부른 경우(패시브)에는 뺀다. 임시 표시(_p 순번, _tr 조건, _as 무작위 세트)는 resolveFns가 정리한다.
+   */
+  function compactFn(f, levels, np = false, pos = 0) {
     if (f.funcTargetTeam === 'enemy') return null; // 적이 사용할 때만 적용되는 효과
+    const sv0 = f.svals?.[0] || {};
+    // 앞 효과의 성공·실패에 따라 발동하는 효과
+    const trg = sv0.TriggeredFuncPosition ?? sv0.TriggeredFuncPositionAll ?? sv0.TriggeredFuncPositionSameTarget;
+    if (!pos && (trg !== undefined || sv0.ActSet !== undefined)) return null;
+    // HP가 일정 이하일 때만 발동: 피해를 받지 않는다고 보므로 뺀다
+    if (sv0.TriggeredTargetHpRateRange !== undefined) return null;
+    // 게이지(배틀 포인트) 조건: 게이지 양을 계산하지 않으므로 '가득 차지 않았을 때'(<=999)만 남기고 나머지는 뺀다
+    if ((sv0.TriggeredTargetBattlePointRateRange || []).some((x) => (x.range || []).some((r) => r !== '<=999'))) return null;
+    // 게이지 단계 조건(에레쉬키갈 보구: 마스터 호감도 4·7·10 이상): 단계가 오르는 것을 계산하지 않으므로 뺀다
+    if (sv0.CheckBattlePointPhaseRange !== undefined) return null;
+    // 필드의 수 조건: '적이 1기일 때'(아소카왕 보구)만 옮기고 그 밖의 꼴은 뺀다
+    const fieldOne = sv0.TriggeredFieldCountTarget === 1 && sv0.TriggeredFieldCountRange === '<1';
+    if (sv0.TriggeredFieldCountRange !== undefined && !fieldOne) return null;
+    const o = compactFn0(f, levels, np);
+    if (!o) return null;
+    if (fieldOne) o.ec = 1;
+    if (pos) o._p = pos;
+    if (trg !== undefined) o._tr = trg;
+    if (sv0.ActSet !== undefined) o._as = sv0.ActSet;
+    return o;
+  }
+  /**
+   * 조건부 효과와 무작위 효과를 정리한다. raw: 원본 효과 목록, fns: 변환된 효과 목록(임시 표시가 붙어 있다).
+   * - 무작위(ActSet): 여러 세트 중 하나만 발동한다. 어느 세트가 나와도 똑같이 들어 있는 효과만 남긴다.
+   * - 조건부(TriggeredFuncPosition n): n번째 효과가 성공했을 때(음수면 실패했을 때)만 발동한다.
+   *   그 효과가 변환 결과에 있으면 on / off로 그 위치를 적어 시뮬레이터가 판정하게 하고,
+   *   없으면(즉사처럼 확률이거나 계산하지 않는 효과) 실패한 것으로 본다: 성공 조건의 효과는 빼고, 실패 조건의 효과는 그대로 둔다.
+   */
+  function resolveFns(raw, fns) {
+    const sets = [...new Set(raw.filter((f) => f.funcTargetTeam !== 'enemy').map((f) => f.svals?.[0]?.ActSet).filter((x) => x !== undefined))];
+    const sig = ({ _p, _tr, _as, ...f }) => JSON.stringify(f);
+    if (sets.length) {
+      const first = Math.min(...sets);
+      const all = fns;
+      fns = all.filter((f) => f._as === undefined || (f._as === first && sets.every((id) => all.some((g) => g._as === id && sig(g) === sig(f)))));
+    }
+    for (let again = true; again;) {
+      again = false;
+      const cur = fns;
+      fns = cur.filter((f) => !(f._tr > 0) || cur.some((g) => g._p === f._tr));
+      if (fns.length !== cur.length) again = true;
+    }
+    return fns.map((f) => {
+      const { _p, _tr, _as, ...o } = f;
+      if (_tr !== undefined) { const j = fns.findIndex((g) => g._p === Math.abs(_tr)); if (j >= 0) o[_tr > 0 ? 'on' : 'off'] = j; }
+      return o;
+    });
+  }
+
+  function compactFn0(f, levels, np = false) {
     // 적 즉사: 보구에서만 옮긴다(즉사한 적은 뒤따르는 공격을 맞지 않아 NP가 회수되지 않는다)
     if (f.funcType === 'instantDeath' && np && /^enemy/.test(f.funcTargetType)) {
       const o = { t: 'instantDeath', tg: f.funcTargetType, sv: { Rate: f.svals[0]?.Rate ?? 0 } };
@@ -209,6 +263,8 @@ export function makeCompact(triggerSkills) {
       return o;
     }
     const isDamage = DAMAGE.has(f.funcType);
+    const lowUse = f.svals.slice(0, levels).some((sv) => sv.UseRate !== undefined && sv.UseRate < 1000);
+    if (lowUse && !/^addState/.test(f.funcType)) return null;
     let buffs;
     if (f.funcType === 'addState' || f.funcType === 'addStateShort') {
       // HP가 일정 이하일 때만 켜지는 버프는 뺀다(시뮬레이터는 피해를 받지 않는다고 본다)
@@ -237,6 +293,8 @@ export function makeCompact(triggerSkills) {
         else if (b.type === 'delayFunction') { const dl = delayFx(f.svals[0]?.Value); if (dl) buffs.push({ t: 'delay', dl }); }
       }
       if (!toEnemy) for (const b of f.buffs) if (afterNpBuff(b)) { const an = afterNpFx(f.svals[0]?.Value); if (an) buffs.push({ t: 'afterNp', an }); }
+      // 확률로만 발동하는 상태(UseRate): 발동하지 않는 것으로 본다. 근성은 상태가 걸려 있는지만 쓰므로 남긴다.
+      if (lowUse) buffs = buffs.filter((b) => b.t === 'guts');
       if (!buffs.length) return null;
     } else if (f.funcType === 'gainNpFromTargets') {
       // 다른 아군의 NP를 줄이고 줄인 만큼 얻는 효과만 옮긴다(적의 차지를 빼앗는 쪽은 적 행동을 계산하지 않으므로 제외)
@@ -303,15 +361,18 @@ export function makeCompact(triggerSkills) {
     // 스타 수·낮은 HP를 요구하는 스킬은 조건을 계산할 수 없으므로 쓰지 않는 것으로 본다
     // 쓰면 턴 종료 시 자신이 후열로 물러나는 스킬(수영복 클로에 2스)도 쓰지 않는다: 물러나는 것을 계산하지 않는다
     const retreat = k.functions.some((f) => (f.buffs || []).some((b) => b.type === 'delayFunction') && RETREAT_SKILL.has(f.svals?.[0]?.Value));
-    const blocked = sc.STAR_HIGHER !== undefined || sc.HP_PER_LOWER !== undefined || retreat;
+    // 쓰면 반드시 다른 모습으로 바뀌는 스킬(프톨레마이오스 3스: 제3단계 → 제1단계, 보구가 단일 Buster로 바뀐다)도 쓰지 않는다:
+    // 앱은 변신을 계산하지 않고 한 가지 모습(보구·스킬)으로만 본다. 바꿀지 고를 수 있는 스킬(프렐라티 1스, 플로라 3스)은 바꾸지 않는 쪽으로 둔다.
+    const morph = k.functions.some((f) => f.funcType === 'transformServant' && f.funcTargetTeam !== 'enemy' && f.svals?.[0]?.ActSelectIndex === undefined);
+    const blocked = sc.STAR_HIGHER !== undefined || sc.HP_PER_LOWER !== undefined || retreat || morph;
     // 스타를 소비하면 추가 효과가 붙는 선택형 스킬(쿠쿨칸): 그 선택지의 효과에 필요한 스타 수(st)를 적어 둔다
     const starSel = new Map();
     (sc.SelectAddInfo?.[0]?.btn || []).forEach((b, i) => { const c = (b.conds || []).find((x) => x.cond === 'STAR_HIGHER'); if (c) starSel.set(i, c.value); });
     const tag = (f) => (f && starSel.has(f._sel) ? { ...f, st: starSel.get(f._sel) } : f);
-    const o = { name: k.name, cd: k.coolDown, fn: blocked ? [] : pickSelection(k.functions.map((f) => tag(compactFn(f, levels))).filter(Boolean)) };
+    const o = { name: k.name, cd: k.coolDown, fn: blocked ? [] : pickSelection(k.functions.map((f, i) => tag(compactFn(f, levels, false, i + 1))).filter(Boolean)) };
     // 세어서 쓴 상태만 해제한다: 그 밖의 해제(약화 해제 등)는 계산과 무관하다
     const counted = new Set(o.fn.filter((f) => f.t === 'gainNpBuffIndividualSum').flatMap((f) => f.tv || []));
-    o.fn = o.fn.filter((f) => f.t !== 'subState' || f.cl || f.tv.some((t) => counted.has(t)));
+    o.fn = resolveFns(k.functions, o.fn.filter((f) => f.t !== 'subState' || f.cl || f.tv.some((t) => counted.has(t))));
     const cost = Math.max(0, ...o.fn.map((f) => f.st || 0));
     if (cost) o.star = cost;
     if (sc.battleStartRemainingTurn) o.init = sc.battleStartRemainingTurn; // 배틀 개시 시 바로 쓸 수 없는 스킬의 선쿨타임
@@ -325,9 +386,9 @@ export function makeCompact(triggerSkills) {
 
   /** 보구 1개를 앱용으로 변환한다. */
   function compactNp(n) {
-    const all = n.functions.map((f) => compactFn(f, 5, true)).filter(Boolean);
+    const all = n.functions.map((f, i) => compactFn(f, 5, true, i + 1)).filter(Boolean);
     // 즉사는 그 뒤에 공격이 이어질 때만 남긴다(공격 뒤의 즉사는 NP 회수와 무관하다)
-    let fn = all.filter((f, i) => f.t !== 'instantDeath' || all.slice(i + 1).some((x) => DAMAGE.has(x.t)));
+    let fn = resolveFns(n.functions, all.filter((f, i) => f.t !== 'instantDeath' || all.slice(i + 1).some((x) => DAMAGE.has(x.t))));
     // 디메리트만 남은 보구는 효과가 없는 보구로 둔다(쓸 이유가 없다)
     const demerit = (f) => !!f.b && f.b.every((b) => ['stun', 'sealNp', 'sealSkill', 'delay'].includes(b.t));
     if (fn.every(demerit)) fn = [];
@@ -406,7 +467,9 @@ export function transform(raw, now) {
       skills.push(compactSkill(k, 10));
     }
     let np = null;
-    if (s.noblePhantasms.length) np = compactNp(best(s.noblePhantasms));
+    // 효과가 비어 있는 자리 채움용 보구(미야모토 이오리의 "???")는 후보에서 뺀다
+    const tds = s.noblePhantasms.filter((n) => n.functions.length);
+    if (s.noblePhantasms.length) np = compactNp(best(tds.length ? tds : s.noblePhantasms));
     const passive = [];
     // 필드에 있는 동안 아군의 버프 부여 성공률을 깎는 패시브(대상 특성 tv, 버프 종류 cs)
     const aura = [];

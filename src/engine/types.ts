@@ -30,6 +30,11 @@ export interface Fn {
   st?: number;
   /** 상태 해제(subState) 중 아군의 약화 해제 */
   cl?: number;
+  /** 조건부 효과: 같은 스킬·보구의 fn[on]이 성공했을 때만 / fn[off]가 실패했을 때만 발동한다 */
+  on?: number;
+  off?: number;
+  /** 필드의 적이 이 수 이하일 때만 발동한다 */
+  ec?: number;
 }
 export interface Skill {
   name: string; cd: number[]; fn: Fn[];

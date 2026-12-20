@@ -212,16 +212,29 @@ function receiveRate(target: Actor, fn: Fn): number {
   for (const b of target.buffs) if (b.t === 'downTolerance' && (!b.d.co?.length || fn.b.some((d) => d.v?.some((x) => b.d.co!.includes(x))))) n += b.val;
   return n;
 }
-/** 스킬·보구의 부가 효과 1개를 적용한다. */
-function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | undefined, oc = 1) {
+/** 조건부 효과: 앞 효과(on)가 성공했어야 하거나, 앞 효과(off)가 실패했어야 발동한다. ran은 같은 스킬·보구 안에서 앞 효과들의 성공 여부다. */
+const gated = (fn: Fn, ran: boolean[]) => (fn.on !== undefined && !ran[fn.on]) || (fn.off !== undefined && !!ran[fn.off]);
+/** 조건부 충전(on)이 지금 발동할 수 있는가를 쓰기 전에 어림한다: 앞 효과가 특성 조건이 붙은 아군 버프일 때 그 대상이 있는지만 본다 */
+function gateOpen(s: State | undefined, user: Actor, fns: Fn[], fn: Fn): boolean {
+  if (fn.on === undefined) return true;
+  const pre = fns[fn.on];
+  if (!s || !pre?.b || !pre.tv?.length) return false;
+  const pool = pre.tg === 'self' ? [user] : pre.tg === 'ptAll' || pre.tg === 'ptFull' ? s.actors
+    : pre.tg === 'ptOther' || pre.tg === 'ptOtherFull' ? s.actors.filter((a) => a !== user) : [];
+  return pool.some((a) => pre.tv!.some((t) => actorTraits(a).includes(t) || a.buffs.some((b) => b.d.v?.includes(t))));
+}
+/** 스킬·보구의 부가 효과 1개를 적용한다. 반환값: 효과가 적어도 한 대상에게 들어갔는가(뒤따르는 조건부 효과의 판정에 쓴다). */
+function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | undefined, oc = 1): boolean {
   const sv = svAt(fn, lvIdx, oc);
   // 확률 효과는 실패로 가정한다. 단, 아군에게 거는 버프는 쓰는 쪽의 강화 성공률 UP과 받는 쪽의 받는 강화 성공률 UP을 더해
   // 100% 이상이면 확정이다(아래에서 대상별로 가린다). 적에게 거는 약화는 적의 내성을 알 수 없으므로 실패로 둔다.
   const chance = sv.Rate !== undefined && sv.Rate < 1000;
-  if (chance && (!fn.b || fn.tg.startsWith('enemy'))) return;
+  if (chance && (!fn.b || fn.tg.startsWith('enemy'))) return false;
+  // 필드의 적이 일정 수 이하일 때만 발동하는 효과(아소카왕 보구)
+  if (fn.ec !== undefined && alive(s).length > fn.ec) return false;
   const field = fieldTraits(s);
-  if (fn.qtv?.length && !fn.qtv.some((t) => field.includes(t))) return;
-  if (fn.t === 'addFieldChangeToField') { for (const t of sv.FieldIndividuality ?? []) s.fieldAdd.push({ trait: t, turn: sv.Turn ?? -1 }); return; }
+  if (fn.qtv?.length && !fn.qtv.some((t) => field.includes(t))) return false;
+  if (fn.t === 'addFieldChangeToField') { for (const t of sv.FieldIndividuality ?? []) s.fieldAdd.push({ trait: t, turn: sv.Turn ?? -1 }); return true; }
   let allies: Actor[] = [];
   let enemies: Enemy[] = [];
   switch (fn.tg) {
@@ -232,12 +245,13 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
     case 'ptSelfAnotherFirst': { const o = s.actors.find((a) => a !== user); allies = o ? [o] : []; break; }
     case 'enemyAll': enemies = alive(s); break;
     case 'enemy': { const e = pickEnemy(s); enemies = e ? [e] : []; break; }
-    default: return;
+    default: return false;
   }
   const v = sv.Value ?? 0;
   // 특성·상태의 수에 비례하는 NP 충전: tv는 대상 조건이 아니라 세는 특성 목록이다
   if (fn.t === 'gainNpBuffIndividualSum' || fn.t === 'gainNpIndividualSum' || fn.t === 'gainNpTargetSum') {
     const list = fn.tv ?? [];
+    let counted = false;
     for (const a of allies) {
       let n: number;
       if (fn.t === 'gainNpBuffIndividualSum') n = a.buffs.filter((b) => b.d.v?.some((x) => list.includes(x))).length;
@@ -250,12 +264,18 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
         const cnt = (traits: number[], buffs: Buff[]) => { const c = countIndiv(traits, buffs, list); return fn.t === 'gainNpTargetSum' ? Math.min(1, c) : c; };
         n = al.reduce((c, x) => c + cnt(actorTraits(x), x.buffs), 0) + en.reduce((c, e) => c + cnt(enemyTraits(e), e.buffs), 0);
       }
+      if (n > 0) counted = true;
       a.gauge = Math.min(npCap(a), a.gauge + v * n);
     }
-    return;
+    return counted;
   }
   // 상태 해제: 세어서 쓴 상태(tv 특성의 버프)를 지운다
-  if (fn.t === 'subState') { const list = fn.tv ?? []; for (const a of allies) a.buffs = a.buffs.filter((b) => (!!fn.cl && (!!b.d.fc || b.turn === -1)) || !b.d.v?.some((x) => list.includes(x))); return; }
+  if (fn.t === 'subState') {
+    const list = fn.tv ?? [];
+    let removed = false;
+    for (const a of allies) { const n = a.buffs.length; a.buffs = a.buffs.filter((b) => (!!fn.cl && (!!b.d.fc || b.turn === -1)) || !b.d.v?.some((x) => list.includes(x))); if (a.buffs.length < n) removed = true; }
+    return removed;
+  }
   if (fn.tv?.length) {
     // 대상 조건: 서번트의 특성이나 걸려 있는 상태의 특성(예: [근성] 상태인 아군)
     const has = (traits: number[], buffs: Buff[]) => fn.tv!.some((t) => traits.includes(t) || buffs.some((b) => b.d.v?.includes(t)));
@@ -266,13 +286,14 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
   const g = fn.b && allies.length ? grantRate(s, user, fn) : 0;
   if (chance || g < 0) {
     allies = allies.filter((a) => (sv.Rate ?? 1000) + g + receiveRate(a, fn) >= 1000);
-    if (!allies.length) return;
+    if (!allies.length) return false;
   }
   // 스타 획득: 대상 수만큼 얻는 것(조건에 맞는 아군 1기당)과 한 번만 얻는 것이 있다
-  if (fn.t === 'gainStar') { s.stars += v * (sv.MultipleGainStar ? allies.length : Math.min(1, allies.length)); return; }
-  if (fn.t === 'gainMultiplyNp') { for (const a of allies) a.gauge = Math.min(npCap(a), a.gauge + Math.floor((a.gauge * v) / 1000)); return; }
+  if (fn.t === 'gainStar') { s.stars += v * (sv.MultipleGainStar ? allies.length : Math.min(1, allies.length)); return allies.length > 0; }
+  if (fn.t === 'gainMultiplyNp') { for (const a of allies) a.gauge = Math.min(npCap(a), a.gauge + Math.floor((a.gauge * v) / 1000)); return allies.length > 0; }
   // 다른 아군의 NP를 줄이고, 줄어든 만큼 자신이 얻는다
-  if (fn.t === 'absorbNp') { let got = 0; for (const a of allies) { const d = Math.min(a.gauge, v); a.gauge -= d; got += d; } user.gauge = Math.min(npCap(user), user.gauge + got); return; }
+  if (fn.t === 'absorbNp') { let got = 0; for (const a of allies) { const d = Math.min(a.gauge, v); a.gauge -= d; got += d; } user.gauge = Math.min(npCap(user), user.gauge + got); return got > 0; }
+  let hit = false;
   if (fn.t === 'gainNp') for (const a of allies) a.gauge = Math.min(npCap(a), a.gauge + v);
   else if (fn.t === 'lossNp') for (const a of allies) a.gauge = Math.max(0, a.gauge - v);
   // 쿨타임 단축: Value2가 있으면 그 번호의 스킬만 줄인다(예: 토네리코 보구는 3스킬만)
@@ -283,10 +304,11 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
       if (d.t === 'fieldIndividuality') s.fieldBuff = true;
       // 특성 조건이 붙은 버프는 보유자나 필드가 그 특성을 가질 때만 건다
       const ok = (a: Actor) => !d.si?.length || d.si.some((t) => actorTraits(a).includes(t) || field.includes(t) || a.buffs.some((b) => b.d.v?.includes(t)));
-      for (const a of allies) if (ok(a) && !warded(a, d)) a.buffs.push(mk());
-      for (const e of enemies) e.buffs.push(mk());
+      for (const a of allies) if (ok(a) && !warded(a, d)) { a.buffs.push(mk()); hit = true; }
+      for (const e of enemies) { e.buffs.push(mk()); hit = true; }
     }
   }
+  return fn.b ? hit : allies.length + enemies.length > 0;
 }
 
 /** 공격자 쪽 버프가 이번 보구 공격에 적용되는지 */
@@ -422,8 +444,10 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   const doomed = new Set<Enemy>();
   const bonus = bonusDamageFns(np);
   let extra = bonus.reduce((n, f) => n + (svAt(f, a.cfg.npLv - 1, oc).Value ?? 0), 0);
-  for (const fn of np.fn) {
-    if (bonus.includes(fn)) continue;
+  const ran: boolean[] = []; // 효과별 성공 여부(조건부 효과의 판정용). 공격과 즉사는 성공으로 치지 않는다(즉사는 확률이다).
+  for (let fi = 0; fi < np.fn.length; fi++) {
+    const fn = np.fn[fi];
+    if (bonus.includes(fn) || gated(fn, ran)) continue;
     if (fn.t === 'instantDeath') {
       if ((svAt(fn, a.cfg.npLv - 1, oc).Rate ?? 0) <= 0) continue;
       const hit = fn.tg === 'enemyAll' ? s.field : (() => { const e = pickEnemy(s); return e ? [e] : []; })();
@@ -441,7 +465,7 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
       continue;
     }
     if (fn.t === 'moveToLastSubmember') { toBack = true; continue; }
-    if (!fn.t.startsWith('damageNp')) { applyFn(s, a, fn, a.cfg.npLv - 1, a, oc); continue; }
+    if (!fn.t.startsWith('damageNp')) { ran[fi] = applyFn(s, a, fn, a.cfg.npLv - 1, a, oc); continue; }
     const sv = svAt(fn, a.cfg.npLv - 1, oc);
     if (!sv.Value) continue; // 오버차지 단계가 올라야 생기는 추가 공격
     const value = sv.Value + extra;
@@ -604,7 +628,7 @@ function chargeFor(r: SkillRef, target: Actor, s?: State): number {
   if (blocksNp(r, target, s)) return 0; // NP를 채워도 이번 턴에는 보구를 쓸 수 없다
   let sum = 0;
   for (const fn of skillFns(r)) {
-    if (fn.t !== 'gainNp') continue;
+    if (fn.t !== 'gainNp' || !gateOpen(s, r.a, skillFns(r), fn)) continue;
     const hit = fn.tg === 'self' ? r.a === target
       : fn.tg === 'ptAll' || fn.tg === 'ptFull' || fn.tg === 'ptOne' ? true
         : fn.tg === 'ptOther' || fn.tg === 'ptOtherFull' ? r.a !== target : false;
@@ -756,7 +780,8 @@ function useSkill(s: State, r: SkillRef, target: Actor, log?: TurnLog) {
   // 스타를 소비하는 추가 효과: 스타가 충분하면 소비하고 붙인다
   const pay = !!sk.star && s.stars >= sk.star;
   if (pay) s.stars -= sk.star!;
-  for (const fn of sk.fn) if (!fn.st || pay) applyFn(s, r.a, fn, lv - 1, target);
+  const ran: boolean[] = [];
+  sk.fn.forEach((fn, fi) => { if ((!fn.st || pay) && !gated(fn, ran)) ran[fi] = applyFn(s, r.a, fn, lv - 1, target); });
   r.a.cd[r.i] = sk.cd[Math.min(lv, sk.cd.length) - 1];
   // 어펜드 스킬 5(스킬 재장전): 스킬마다 처음 쓸 때 쿨타임 1 감소
   if (r.a.reload > 0 && !r.a.reloaded[r.i]) { r.a.cd[r.i] = Math.max(0, r.a.cd[r.i] - 1); r.a.reload--; r.a.reloaded[r.i] = true; }
@@ -798,7 +823,7 @@ function starsFor(s: State, r: SkillRef): number {
   const c = cloneState(s);
   const a = r.a === s.master ? c.master! : c.actors[s.actors.indexOf(r.a)];
   const before = c.stars;
-  for (const fn of skillFns(r)) if (fn.t === 'gainStar') applyFn(c, a, fn, skillLvOf(r) - 1, a);
+  for (const fn of skillFns(r)) if (fn.t === 'gainStar' && fn.on === undefined) applyFn(c, a, fn, skillLvOf(r) - 1, a);
   return c.stars - before;
 }
 /** 스타가 need개가 될 때까지 스타를 주는 스킬을 쓴다(많이 주는 것부터). 채우지 못하면 false. */
@@ -1137,7 +1162,7 @@ function chargeOrder(s: State, idx: number[]): number[] | null {
   let need = 0, pool = 0;
   for (const a of plan) need += Math.max(0, 10000 - a.gauge);
   for (const r of available(s)) for (const fn of skillFns(r)) {
-    if (fn.t !== 'gainNp') continue;
+    if (fn.t !== 'gainNp' || !gateOpen(s, r.a, skillFns(r), fn)) continue;
     const v = svAt(fn, skillLvOf(r) - 1).Value ?? 0;
     if (fn.tg === 'ptOne') pool += v;
     else if (fn.tg === 'self') pool += plan.includes(r.a) ? v : 0;
