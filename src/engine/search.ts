@@ -58,6 +58,11 @@ export interface Settings {
   must?: number[];
   /** 프렌드로 빌릴 수 없는 서번트(도감 번호). 퀘스트의 편성 제한에서 채워진다. */
   friendBan?: number[];
+  /**
+   * 사용자가 제외한 서번트(도감 번호): 내 파티의 어느 자리에도 넣지 않는다. excludeFriend가 켜져 있으면 프렌드로도 빌리지 않는다.
+   * 퀘스트가 편성을 강제하는 서번트와 지정 서포트(NPC)는 제외할 수 없다.
+   */
+  exclude?: number[]; excludeFriend?: boolean;
   /** must 중 전열(스타팅 멤버)에서 시작해야 하는 서번트(도감 번호). 퀘스트의 편성 제한에서 채워진다. */
   mustFront?: number[];
   /**
@@ -211,6 +216,14 @@ const pack = (c: Core): PackedCore => ({
  */
 function questRules(pool: PoolEntry[], all: Servant[], quest: QuestData, st: Settings): { pool: PoolEntry[]; all: Servant[]; st: Settings } {
   const ban = quest.ban;
+  // 사용자가 제외한 서번트: 풀·필수 포함·인연 우선 목록에서 빼고, 설정에 따라 프렌드로도 빌리지 않는다
+  if (st.exclude?.length) {
+    const forced = new Set((quest.must ?? []).flatMap((id) => { const s = all.find((x) => x.id === id); return s ? [s.no] : []; }));
+    const ex = new Set(st.exclude.filter((no) => !forced.has(no)));
+    pool = pool.filter((p) => !ex.has(p.svt.no));
+    st = { ...st, must: st.must?.filter((no) => !ex.has(no)), focus: st.focus?.filter((no) => !ex.has(no)) };
+    if (st.excludeFriend) st = { ...st, friendBan: [...new Set([...(st.friendBan ?? []), ...ex])].filter((no) => no !== quest.npc?.svt.no) };
+  }
   if (ban?.length) {
     const banned = new Set(pool.filter((p) => ban.includes(p.svt.id)).map((p) => p.svt.no));
     pool = pool.filter((p) => !banned.has(p.svt.no));
@@ -240,7 +253,7 @@ function questRules(pool: PoolEntry[], all: Servant[], quest: QuestData, st: Set
     const nos = guests.map((g) => g.svt.no);
     st = { ...st, must: [...new Set([...(st.must ?? []), ...nos])], mustFront: [...new Set([...(st.mustFront ?? []), ...guests.filter((g) => g.front).map((g) => g.svt.no)])] };
     // "게스트로만 출전 가능"한 서번트는 프렌드로도 빌릴 수 없다
-    if (ban?.length) st = { ...st, friendBan: all.filter((s) => ban.includes(s.id)).map((s) => s.no) };
+    if (ban?.length) st = { ...st, friendBan: [...new Set([...(st.friendBan ?? []), ...all.filter((s) => ban.includes(s.id)).map((s) => s.no)])] };
   }
   // 딜러용 이벤트 예장은 남는 예장 칸만큼만 낄 수 있다
   if (st.eventCe) st = { ...st, eventCe: { ...st.eventCe, count: Math.max(0, Math.min(st.eventCe.count, ceRoom(quest, st))) } };

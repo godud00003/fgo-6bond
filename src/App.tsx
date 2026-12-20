@@ -30,6 +30,8 @@ interface Prefs {
   maxLevel?: boolean;
   /** 인연 우선 서번트(도감 번호): 이 서번트가 받는 인연이 가장 큰 구성을 먼저 찾는다 */
   focus?: number[];
+  /** 제외할 서번트(도감 번호): 내 파티에 넣지 않는다(프렌드로는 빌릴 수 있다) */
+  exclude?: number[];
   /** 클래스 스코어: 내 것(없음 / 전부 개방 / 가져온 데이터), 프렌드 것, 가져온 판별 수치 */
   score: 'none' | 'full' | 'own'; fScore: 'none' | 'full'; scoreOwn?: Record<number, number[]>;
 }
@@ -324,6 +326,8 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
       must: prefs.must ?? [],
       // 인연 우선 서번트: 인연 MAX로 표시한 서번트는 받을 인연이 없으므로 뺀다
       focus: (prefs.focus ?? []).filter((no) => !(roster[no]?.owned && (roster[no].bondMax || roster[no].bond15))),
+      // 제외할 서번트: 내 파티에서만 뺀다(프렌드로는 빌릴 수 있다)
+      exclude: prefs.exclude ?? [],
       // 이벤트 예장: 5성 예장(코스트 12)으로 본다
       eventCe: (prefs.evNp || prefs.evPower) ? { np: prefs.evNp ?? 0, power: prefs.evPower ?? 0, count: prefs.evCount ?? 1, cost: 12 } : null,
       // 인연 예장 대신 끼우는 이벤트 예장: 칸과 코스트만 차지한다
@@ -338,10 +342,12 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
 
   // 이 퀘스트에서 이벤트 보너스를 받는 서번트(서번트 풀 기준)
   const evGroups = useMemo(() => (quest
-    ? eventBonusGroups(prefs.poolMode === 'owned' ? data.servants.filter((s) => roster[s.no]?.owned) : data.servants, roster, quest, (prefs.evAuto ?? true) ? Math.floor(Date.now() / 1000) : undefined)
-    : []), [quest, data, roster, prefs.poolMode, prefs.evAuto]);
+    ? eventBonusGroups((prefs.poolMode === 'owned' ? data.servants.filter((s) => roster[s.no]?.owned) : data.servants).filter((s) => !prefs.exclude?.includes(s.no)), roster, quest, (prefs.evAuto ?? true) ? Math.floor(Date.now() / 1000) : undefined)
+    : []), [quest, data, roster, prefs.poolMode, prefs.evAuto, prefs.exclude]);
   const ownedCount = useMemo(() => Object.values(roster).filter((r) => r.owned).length, [roster]);
   const minTurns = quest ? suggestTurns(quest) : 0;
+  // 반드시 포함·인연 우선으로 고를 수 있는 서번트: 서번트 풀에서 제외한 서번트를 뺀 것
+  const poolSvts = (prefs.poolMode === 'owned' ? data.servants.filter((s) => roster[s.no]?.owned) : data.servants).filter((s) => !prefs.exclude?.includes(s.no));
 
   return (
     <main>
@@ -563,14 +569,20 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
           </div>
         </div>
         <MustPicker
-          servants={prefs.poolMode === 'owned' ? data.servants.filter((s) => roster[s.no]?.owned) : data.servants}
+          servants={poolSvts}
           all={data.servants} value={prefs.must ?? []} onChange={(v) => set('must', v)}
         />
         <MustPicker
           title="인연 우선 서번트" placeholder="이름으로 검색해 추가 — 이 서번트가 인연을 가장 많이 받는 파티를 찾습니다"
           help="고른 서번트는 내 파티에 반드시 들어가고, 이 서번트가 받는 인연이 가장 큰 구성부터 보여 줍니다(같으면 파티 합계가 큰 순). 남는 전열 자리(+20%)와 조건부 인연 예장을 이 서번트에게 맞춥니다. 예장 효과는 대부분 파티 전원에게 같아서, 퀘스트에 따라 기본 결과와 차이가 작을 수 있습니다."
-          servants={(prefs.poolMode === 'owned' ? data.servants.filter((s) => roster[s.no]?.owned) : data.servants).filter((s) => !(roster[s.no]?.owned && (roster[s.no].bondMax || roster[s.no].bond15)))}
+          servants={poolSvts.filter((s) => !(roster[s.no]?.owned && (roster[s.no].bondMax || roster[s.no].bond15)))}
           all={data.servants} value={prefs.focus ?? []} onChange={(v) => set('focus', v)} missing="인연 MAX이거나 풀에 없음"
+        />
+        <MustPicker
+          title="제외할 서번트" placeholder="이름으로 검색해 추가 — 이 서번트를 내 파티에서 뺀 편성을 찾습니다" max={30}
+          help={`고른 서번트는 내 파티의 어느 자리(딜러·서포터·인연)에도 넣지 않습니다. 프렌드로 빌리는 것은 그대로 허용합니다. 반드시 포함·인연 우선 목록에 있던 서번트는 그 목록에서 빠집니다. 퀘스트가 편성을 강제하는 서번트와 지정 서포트는 제외되지 않습니다.`}
+          servants={data.servants} all={data.servants} value={prefs.exclude ?? []}
+          onChange={(v) => setPrefs((p) => ({ ...p, exclude: v, must: (p.must ?? []).filter((no) => !v.includes(no)), focus: (p.focus ?? []).filter((no) => !v.includes(no)) }))}
         />
         {prefs.poolMode === 'all' && (
           <div className="row muted small">
@@ -616,8 +628,10 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
 }
 
 /** 반드시 파티에 넣을 서번트를 고른다. 이름을 입력하면 후보가 뜨고, 고르면 칩으로 추가된다. */
-function MustPicker({ servants, all, value, onChange, title = '반드시 포함할 서번트', placeholder = '이름으로 검색해 추가 (예: 로우히)', help = '고른 서번트는 내 파티에 반드시 들어갑니다. 딜러나 서포터로 쓰이지 않으면 인연을 받는 자리에 넣습니다.', missing = '풀에 없음' }: {
+function MustPicker({ servants, all, value, onChange, title = '반드시 포함할 서번트', placeholder = '이름으로 검색해 추가 (예: 로우히)', help = '고른 서번트는 내 파티에 반드시 들어갑니다. 딜러나 서포터로 쓰이지 않으면 인연을 받는 자리에 넣습니다.', missing = '풀에 없음', max = 5 }: {
   servants: Servant[]; all: Servant[]; value: number[]; onChange: (v: number[]) => void; title?: string; placeholder?: string; help?: string; missing?: string;
+  /** 고를 수 있는 최대 수 */
+  max?: number;
 }) {
   const [text, setText] = useState('');
   const label = (s: Servant) => `${s.name} (★${s.rarity} ${CLASS_KO[s.cls] ?? s.cls} · No.${s.no})`;
@@ -637,7 +651,7 @@ function MustPicker({ servants, all, value, onChange, title = '반드시 포함�
             </span>
           );
         })}
-        <input className="grow" placeholder={value.length >= 5 ? '최대 5기' : placeholder} value={text} disabled={value.length >= 5}
+        <input className="grow" placeholder={value.length >= max ? `최대 ${max}기` : placeholder} value={text} disabled={value.length >= max}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && hits.length) { e.preventDefault(); add(hits[0].no); } }} />
       </div>
