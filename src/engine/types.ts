@@ -18,6 +18,8 @@ export interface Fn {
   t: string; tg: string; sv: Sv | Sv[]; tv?: number[]; qtv?: number[]; b?: BuffDef[];
   /** 오버차지 2~5단계의 수치(보구만, 1단계와 다를 때만) */
   oc?: (Sv | Sv[])[];
+  /** 스타를 이만큼 소비해야 붙는 추가 효과(스킬의 star만큼 한 번 소비하면 그 스킬의 st 효과가 모두 붙는다) */
+  st?: number;
 }
 export interface Skill {
   name: string; cd: number[]; fn: Fn[];
@@ -27,6 +29,8 @@ export interface Skill {
   needNp?: number[];
   /** 대상을 턴 종료 후 행동 불능으로 만드는 스킬. 마지막 웨이브나 곧 퇴장할 대상에게만 쓴다. */
   fin?: boolean;
+  /** 스타를 소비하면 추가 효과(fn의 st)가 붙는 스킬의 소비량. 스타가 모자라면 기본 효과만 낸다. */
+  star?: number;
 }
 export type Card = 'arts' | 'buster' | 'quick';
 export interface NP {

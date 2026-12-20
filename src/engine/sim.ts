@@ -33,10 +33,13 @@ interface State {
   /** 이번 계산에서 쓴 스킬 수(같은 턴에 쿨타임이 풀린 스킬을 다시 쓰는지 판단) */
   used: number;
   /**
-   * 이번 턴에 스킬로 얻은 스타. 스타가 있어야 쓸 수 있는 보구의 조건 판정에만 쓴다.
-   * 공격으로 생기는 스타는 확률이라 세지 않고, 스타는 턴마다 카드에 모두 분배되므로 다음 턴으로 넘기지 않는다(불리한 쪽).
+   * 지금 가진 스타: 앞 턴의 보구 효과로 확정 획득한 것 + 이번 턴에 스킬로 얻은 것.
+   * 스타가 있어야 쓸 수 있는 보구와 스타를 소비하는 스킬 효과의 판정에만 쓴다.
+   * 공격 히트로 생기는 스타는 확률이라 세지 않고, 쓰지 않은 스타는 턴이 끝나면 사라진다(불리한 쪽).
    */
   stars: number;
+  /** 이번 턴의 보구 효과로 얻은 스타: 다음 턴에 쓸 수 있다 */
+  starsNext: number;
   /** 이번 웨이브를 맡고 나면 더 쓸 일이 없는 딜러. 행동 불능이 되는 스킬(꿈의 끝)을 써도 된다. */
   expend: Actor | null;
   /** 웨이브 분담 중 주 딜러가 아닌 딜러의 차례를 준비하고 있는가 */
@@ -394,6 +397,7 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   // 오버차지: NP 100%마다 1단계(최대 3) + 보구 연계 순서 + 오버차지 UP 버프, 최대 5단계
   const oc = Math.max(1, Math.min(5, Math.min(3, Math.floor(a.gauge / 10000)) + chain + a.buffs.reduce((n, b) => n + (b.t === 'upChagetd' ? b.val : 0), 0)));
   const entry = { who: nameOf(a), np: np.name, hits: [] as TurnLog['nps'][0]['hits'], refund: 0 };
+  const starsBefore = s.stars;
   let refund = 0;
   a.gauge = 0;
   a.fired = true;
@@ -482,6 +486,9 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   a.buffs = a.buffs.filter((b) => b.count !== 0);
   log?.nps.push(entry);
   if (log) (log.ops ??= []).push(['n', slot(a), chain]);
+  // 보구 효과로 얻은 스타는 다음 턴에 쓸 수 있다
+  s.starsNext += s.stars - starsBefore;
+  s.stars = starsBefore;
   for (const v of leaving) leave(s, v, log);
   if (toBack) leave(s, a, log, true);
 }
@@ -640,7 +647,12 @@ function useful(s: State, r: SkillRef, target: Actor): boolean {
   return false;
 }
 /** 지금 쓸 수 있는 스킬 중 target의 보구에 도움이 되는 버프 스킬 */
-const buffSkills = (s: State, target: Actor) => available(s).filter((r) => hasBuff(r) && useful(s, r, target));
+const buffSkills = (s: State, target: Actor) => {
+  // 스타를 소비하는 스킬(쿠쿨칸)을 쓸 수 있는데 스타가 모자라면, 스타를 주는 스킬도 쓸모가 있다
+  const wantStar = s.actors.some((a) => !a.disabled && a.cfg.svt.skills.some((k, i) => !!k.star && a.cd[i] === 0 && s.stars < k.star));
+  return available(s).filter((r) => (hasBuff(r) && useful(s, r, target)) || (wantStar && givesStar(r)));
+};
+const givesStar = (r: SkillRef) => skillFns(r).some((f) => f.t === 'gainStar' && !f.st);
 
 function available(s: State): SkillRef[] {
   const out: SkillRef[] = [];
@@ -660,7 +672,10 @@ function available(s: State): SkillRef[] {
 function useSkill(s: State, r: SkillRef, target: Actor, log?: TurnLog) {
   const sk = r.a.cfg.svt.skills[r.i];
   const lv = skillLvOf(r);
-  for (const fn of sk.fn) applyFn(s, r.a, fn, lv - 1, target);
+  // 스타를 소비하는 추가 효과: 스타가 충분하면 소비하고 붙인다
+  const pay = !!sk.star && s.stars >= sk.star;
+  if (pay) s.stars -= sk.star!;
+  for (const fn of sk.fn) if (!fn.st || pay) applyFn(s, r.a, fn, lv - 1, target);
   r.a.cd[r.i] = sk.cd[Math.min(lv, sk.cd.length) - 1];
   // 어펜드 스킬 5(스킬 재장전): 스킬마다 처음 쓸 때 쿨타임 1 감소
   if (r.a.reload > 0 && !r.a.reloaded[r.i]) { r.a.cd[r.i] = Math.max(0, r.a.cd[r.i] - 1); r.a.reload--; r.a.reloaded[r.i] = true; }
@@ -812,10 +827,13 @@ const skillOrder = (s: State, list: SkillRef[], d: Actor) => {
   const wants = out.flatMap((r) => stateNeeds(r.a.cfg.svt.skills[r.i]));
   const wantsField = out.some((r) => skillFns(r).some((f) => f.qtv?.length || f.b?.some((b) => b.si?.length)));
   const wantsRate = out.some((r) => hasChance(r.a.cfg.svt.skills[r.i]));
+  // 스타를 소비하는 스킬이 있으면 스타를 주는 스킬을 먼저 쓴다
+  const wantsStar = out.some((r) => !!r.a.cfg.svt.skills[r.i].star);
   const first = (r: SkillRef) => Number(
     (wants.length > 0 && stateGives(r.a.cfg.svt.skills[r.i]).some((t) => wants.includes(t)) && !stateNeeds(r.a.cfg.svt.skills[r.i]).length)
     || (wantsField && skillFns(r).some((f) => f.t === 'addFieldChangeToField' || f.b?.some((b) => b.t === 'fieldIndividuality')) && !skillFns(r).some((f) => f.qtv?.length))
-    || (wantsRate && skillFns(r).some((f) => f.b?.some((b) => b.t === 'upGrantstate' || b.t === 'downTolerance')) && !hasChance(r.a.cfg.svt.skills[r.i])));
+    || (wantsRate && skillFns(r).some((f) => f.b?.some((b) => b.t === 'upGrantstate' || b.t === 'downTolerance')) && !hasChance(r.a.cfg.svt.skills[r.i]))
+    || (wantsStar && givesStar(r) && !r.a.cfg.svt.skills[r.i].star));
   return out.sort((x, y) => first(y) - first(x) || Number(shortens(x)) - Number(shortens(y)) || Number(hasCharge(x)) - Number(hasCharge(y)) || Number(y.a === d) - Number(x.a === d));
 };
 const needsCache = new WeakMap<Skill, number[]>(), givesCache = new WeakMap<Skill, number[]>(), chanceCache = new WeakMap<Skill, boolean>();
@@ -897,7 +915,8 @@ function endTurn(s: State): boolean {
     a.cd = a.cd.map((c) => Math.max(0, c - 1));
   }
   for (const a of s.bench) a.cd = a.cd.map((c) => Math.max(0, c - 1));
-  s.stars = 0;
+  s.stars = s.starsNext;
+  s.starsNext = 0;
   for (const f of s.fieldAdd) if (f.turn > 0) f.turn--;
   s.fieldAdd = s.fieldAdd.filter((f) => f.turn !== 0);
   s.field = s.field.filter((e) => !e.dead);
@@ -937,7 +956,7 @@ function initState(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra 
     actors: front.filter((c) => !c.bench).map(mkActor),
     bench: front.filter((c) => c.bench).map(mkActor),
     field: [], reserve: [], wave: 0, quest, rel, roll: opt.roll, killed: 0, broken: 0,
-    master: opt.mc?.length || opt.commandSpell ? masterActor([...(opt.mc ?? []), ...(opt.commandSpell ? [COMMAND_SPELL] : [])]) : null, cardNp: opt.cardNp ?? 0, fieldAdd: [], used: 0, stars: 0, expend: null, ctx: null as unknown as SkillCtx,
+    master: opt.mc?.length || opt.commandSpell ? masterActor([...(opt.mc ?? []), ...(opt.commandSpell ? [COMMAND_SPELL] : [])]) : null, cardNp: opt.cardNp ?? 0, fieldAdd: [], used: 0, stars: 0, starsNext: 0, expend: null, ctx: null as unknown as SkillCtx,
   };
   s.ctx = skillCtx(front, quest, opt.mc);
   setLabels(front);

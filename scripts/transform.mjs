@@ -246,7 +246,13 @@ export function makeCompact(triggerSkills) {
     const sc = k.script || {};
     // 스타 수·낮은 HP를 요구하는 스킬은 조건을 계산할 수 없으므로 쓰지 않는 것으로 본다
     const blocked = sc.STAR_HIGHER !== undefined || sc.HP_PER_LOWER !== undefined;
-    const o = { name: k.name, cd: k.coolDown, fn: blocked ? [] : pickSelection(k.functions.map((f) => compactFn(f, levels)).filter(Boolean)) };
+    // 스타를 소비하면 추가 효과가 붙는 선택형 스킬(쿠쿨칸): 그 선택지의 효과에 필요한 스타 수(st)를 적어 둔다
+    const starSel = new Map();
+    (sc.SelectAddInfo?.[0]?.btn || []).forEach((b, i) => { const c = (b.conds || []).find((x) => x.cond === 'STAR_HIGHER'); if (c) starSel.set(i, c.value); });
+    const tag = (f) => (f && starSel.has(f._sel) ? { ...f, st: starSel.get(f._sel) } : f);
+    const o = { name: k.name, cd: k.coolDown, fn: blocked ? [] : pickSelection(k.functions.map((f) => tag(compactFn(f, levels))).filter(Boolean)) };
+    const cost = Math.max(0, ...o.fn.map((f) => f.st || 0));
+    if (cost) o.star = cost;
     if (sc.battleStartRemainingTurn) o.init = sc.battleStartRemainingTurn; // 배틀 개시 시 바로 쓸 수 없는 스킬의 선쿨타임
     if (sc.NP_HIGHER) o.needNp = sc.NP_HIGHER;                             // NP가 일정 % 이상이어야 쓸 수 있는 스킬
     // 대상을 턴 종료 후 행동 불능으로 만드는 스킬(오베론의 꿈의 끝): 마무리용으로만 써야 한다
