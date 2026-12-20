@@ -244,12 +244,16 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
         const kind = sv.Value2 ?? 0;
         const al = kind === 0 ? [a] : kind === 2 ? [] : s.actors.filter((x) => kind !== 4 || x !== a);
         const en = kind === 0 || kind === 1 ? [] : alive(s);
-        n = al.reduce((c, x) => c + countIndiv(actorTraits(x), x.buffs, list), 0) + en.reduce((c, e) => c + countIndiv(enemyTraits(e), e.buffs, list), 0);
+        // 대상의 수를 세는 쪽(TargetSum)은 조건에 맞는 개체 수, 특성·상태의 수를 세는 쪽은 그 합이다
+        const cnt = (traits: number[], buffs: Buff[]) => { const c = countIndiv(traits, buffs, list); return fn.t === 'gainNpTargetSum' ? Math.min(1, c) : c; };
+        n = al.reduce((c, x) => c + cnt(actorTraits(x), x.buffs), 0) + en.reduce((c, e) => c + cnt(enemyTraits(e), e.buffs), 0);
       }
       a.gauge = Math.min(npCap(a), a.gauge + v * n);
     }
     return;
   }
+  // 상태 해제: 세어서 쓴 상태(tv 특성의 버프)를 지운다
+  if (fn.t === 'subState') { const list = fn.tv ?? []; for (const a of allies) a.buffs = a.buffs.filter((b) => !b.d.v?.some((x) => list.includes(x))); return; }
   if (fn.tv?.length) {
     // 대상 조건: 서번트의 특성이나 걸려 있는 상태의 특성(예: [근성] 상태인 아군)
     const has = (traits: number[], buffs: Buff[]) => fn.tv!.some((t) => traits.includes(t) || buffs.some((b) => b.d.v?.includes(t)));
@@ -483,6 +487,12 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   if (log && doomed.size && np.dmg) (log.events ??= []).push(`${nameOf(a)}: 즉사가 걸릴 수 있는 적 ${doomed.size}기에게서는 NP 회수를 세지 않음`);
   // 횟수제 버프는 공격할 때만 줄어든다(대미지 없는 보구는 그대로 둔다)
   if (np.dmg) for (const b of a.buffs) if (b.count > 0 && CONSUMED.has(b.t)) b.count--;
+  // 보구로 공격한 뒤 붙는 상태(수영복 클로에 1스의 [원고 완성]): 횟수만큼만 붙는다
+  if (np.dmg) for (const b of a.buffs.slice()) {
+    if (b.t !== 'afterNp' || !b.d.an || b.count === 0) continue;
+    a.buffs.push({ t: 'state', val: 0, turn: b.d.an.turn, count: b.d.an.count, d: { t: 'state', v: b.d.an.v } });
+    if (b.count > 0) b.count--;
+  }
   a.buffs = a.buffs.filter((b) => b.count !== 0);
   log?.nps.push(entry);
   if (log) (log.ops ??= []).push(['n', slot(a), chain]);

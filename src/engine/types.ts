@@ -13,6 +13,8 @@ export interface BuffDef {
   si?: number[];
   /** t가 'turnEnd'일 때: 턴 종료 시 보유자에게 일어나는 일 */
   te?: { t: 'lossNp' | 'gainNp' | 'clear' | 'disable'; v?: number }[];
+  /** t가 'afterNp'일 때: 보구로 공격한 뒤 보유자에게 붙는 상태(특성 v, 지속 turn·count). 수를 세는 효과의 재료다. */
+  an?: { v: number[]; turn: number; count: number };
 }
 export interface Fn {
   t: string; tg: string; sv: Sv | Sv[]; tv?: number[]; qtv?: number[]; b?: BuffDef[];

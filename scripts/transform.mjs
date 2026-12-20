@@ -73,12 +73,17 @@ export function koNames(files) {
   return ko;
 }
 
+/** 보구 카드로 공격한 뒤 발동하는 버프인가(커맨드 카드 전용은 계산하지 않는다) */
+const afterNpBuff = (b) => b.type === 'attackAfterFunction' && (!b.ckSelfIndv?.length || b.ckSelfIndv.some((t) => t.id === 4007));
+
 /** 턴 종료 시 발동하는 효과가 가리키는 스킬 id 목록(따로 받아야 한다: nice/JP/skill/{id}) */
 export function triggerSkillIds(rawServants) {
   const need = new Set();
   for (const s of rawServants) {
     for (const k of [...s.skills, ...s.noblePhantasms]) for (const f of k.functions) {
       if ((f.buffs || []).some((b) => b.type === 'selfturnendFunction') && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
+      // 보구로 공격한 뒤 발동하는 효과(수영복 클로에의 [원고 완성] 부여)
+      if (f.funcTargetTeam !== 'enemy' && (f.buffs || []).some(afterNpBuff) && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
     }
   }
   return [...need];
@@ -151,6 +156,18 @@ export function makeCompact(triggerSkills) {
     if (!out.some((x) => x.t === 'disable')) return out.filter((x) => x.t !== 'clear');
     return out;
   }
+  /** 보구 공격 뒤 발동하는 효과 중 자신에게 상태(세는 용도의 표식)를 붙이는 것: 그 상태의 특성과 지속 */
+  function afterNpFx(id) {
+    const skill = triggerSkills?.[id];
+    for (const f of skill?.functions || []) {
+      if (f.funcTargetTeam === 'enemy' || f.funcTargetType !== 'self' || !/^addState/.test(f.funcType)) continue;
+      const b = (f.buffs || []).find((x) => x.type === 'addIndividuality' && x.vals?.length);
+      if (b) return { v: ids(b.vals), turn: f.svals?.[0]?.Turn ?? -1, count: f.svals?.[0]?.Count ?? -1 };
+    }
+    return null;
+  }
+  // 수만큼 NP를 채우는 효과: 세는 특성 목록이 functvals가 아니라 traitVals에 들어 있다
+  const COUNT_FN = new Set(['gainNpBuffIndividualSum', 'gainNpIndividualSum', 'gainNpTargetSum']);
   const DAMAGE = new Set([
     'damageNp', 'damageNpIndividual', 'damageNpPierce', 'damageNpIndividualSum', 'damageNpStateIndividualFix',
     'damageNpHpratioLow', 'damageNpRare', 'damageNpAndOrCheckIndividuality', 'damageNpBattlePointPhase',
@@ -192,12 +209,17 @@ export function makeCompact(triggerSkills) {
         return o;
       });
       buffs.push(...turnEnd);
+      if (!toEnemy) for (const b of f.buffs) if (afterNpBuff(b)) { const an = afterNpFx(f.svals[0]?.Value); if (an) buffs.push({ t: 'afterNp', an }); }
       if (!buffs.length) return null;
     } else if (f.funcType === 'gainNpFromTargets') {
       // 다른 아군의 NP를 줄이고 줄인 만큼 얻는 효과만 옮긴다(적의 차지를 빼앗는 쪽은 적 행동을 계산하지 않으므로 제외)
       const dep = f.svals[0]?.DependFunc;
       if (dep?.funcType !== 'lossNp' || dep.funcTargetTeam === 'enemy') return null;
       return { t: 'absorbNp', tg: dep.funcTargetType, sv: f.svals.slice(0, levels).map((sv) => ({ Rate: sv.Rate, Value: sv.DependFuncVals?.Value ?? 0 }))[levels - 1] ?? { Value: 0 } };
+    } else if (f.funcType === 'subState') {
+      // 상태 해제: 같은 스킬이 그 상태의 수를 세어 NP를 채울 때만 남긴다(compactSkill에서 가린다)
+      if (np || !f.traitVals?.length) return null;
+      return { t: 'subState', tg: f.funcTargetType, sv: { Rate: f.svals[0]?.Rate ?? 0 }, tv: ids(f.traitVals) };
     } else if (!isDamage && !PLAIN_FN.has(f.funcType)) {
       return null;
     }
@@ -214,7 +236,8 @@ export function makeCompact(triggerSkills) {
       });
       if (ocs.some((x) => JSON.stringify(x) !== JSON.stringify(o.sv))) o.oc = ocs;
     }
-    if (f.functvals?.length) o.tv = ids(f.functvals);
+    if (COUNT_FN.has(f.funcType) && f.traitVals?.length) o.tv = ids(f.traitVals);
+    else if (f.functvals?.length) o.tv = ids(f.functvals);
     if (f.funcquestTvals?.length) o.qtv = ids(f.funcquestTvals);
     if (buffs) o.b = buffs;
     // 선택형 스킬: 여러 효과 중 하나만 고르는 스킬의 선택지 번호
@@ -242,15 +265,22 @@ export function makeCompact(triggerSkills) {
   }
 
   /** 스킬 1개를 앱용으로 변환한다. 선쿨타임·사용 조건을 함께 옮긴다. */
+  /** 지연 발동으로 자신을 후열로 물리는 효과의 스킬 id */
+  const RETREAT_SKILL = new Set([970409]);
   function compactSkill(k, levels) {
     const sc = k.script || {};
     // 스타 수·낮은 HP를 요구하는 스킬은 조건을 계산할 수 없으므로 쓰지 않는 것으로 본다
-    const blocked = sc.STAR_HIGHER !== undefined || sc.HP_PER_LOWER !== undefined;
+    // 쓰면 턴 종료 시 자신이 후열로 물러나는 스킬(수영복 클로에 2스)도 쓰지 않는다: 물러나는 것을 계산하지 않는다
+    const retreat = k.functions.some((f) => (f.buffs || []).some((b) => b.type === 'delayFunction') && RETREAT_SKILL.has(f.svals?.[0]?.Value));
+    const blocked = sc.STAR_HIGHER !== undefined || sc.HP_PER_LOWER !== undefined || retreat;
     // 스타를 소비하면 추가 효과가 붙는 선택형 스킬(쿠쿨칸): 그 선택지의 효과에 필요한 스타 수(st)를 적어 둔다
     const starSel = new Map();
     (sc.SelectAddInfo?.[0]?.btn || []).forEach((b, i) => { const c = (b.conds || []).find((x) => x.cond === 'STAR_HIGHER'); if (c) starSel.set(i, c.value); });
     const tag = (f) => (f && starSel.has(f._sel) ? { ...f, st: starSel.get(f._sel) } : f);
     const o = { name: k.name, cd: k.coolDown, fn: blocked ? [] : pickSelection(k.functions.map((f) => tag(compactFn(f, levels))).filter(Boolean)) };
+    // 세어서 쓴 상태만 해제한다: 그 밖의 해제(약화 해제 등)는 계산과 무관하다
+    const counted = new Set(o.fn.filter((f) => f.t === 'gainNpBuffIndividualSum').flatMap((f) => f.tv || []));
+    o.fn = o.fn.filter((f) => f.t !== 'subState' || f.tv.some((t) => counted.has(t)));
     const cost = Math.max(0, ...o.fn.map((f) => f.st || 0));
     if (cost) o.star = cost;
     if (sc.battleStartRemainingTurn) o.init = sc.battleStartRemainingTurn; // 배틀 개시 시 바로 쓸 수 없는 스킬의 선쿨타임
