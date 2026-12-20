@@ -96,6 +96,8 @@ export function triggerSkillIds(rawServants) {
       if (f.funcTargetTeam !== 'enemy' && !/^enemy/.test(f.funcTargetType) && (f.buffs || []).some((b) => b.type === 'delayFunction') && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
     }
   }
+  // 대상이 자신인지 아닌지에 따라 갈리는 스킬(패션립 3스, 하산 사바흐 2스)의 가지 스킬
+  for (const s of rawServants) for (const k of s.skills) for (const b of k.script?.condBranchSkillInfo || []) if (b.skillId) need.add(b.skillId);
   // 전투 중 쌓이는 게이지(에레쉬키갈의 마스터 호감도)를 올리는 패시브가 가리키는 스킬
   for (const s of rawServants) if (s.battlePoints?.length) for (const k of s.classPassive || []) for (const f of k.functions) {
     if ((f.buffs || []).some((b) => ['fieldIndividualityChangedFunction', 'skillBeforeFunction', 'treasureDeviceBeforeFunction', 'skillTargetedBeforeFunction'].includes(b.type)) && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
@@ -282,6 +284,16 @@ export function makeCompact(triggerSkills) {
    */
   function compactFn(f, levels, np = false, pos = 0) {
     if (f.funcTargetTeam === 'enemy') return null; // 적이 사용할 때만 적용되는 효과
+    // 쓸 수 있는 마술예장 스킬 수만큼 커지는 버프(킹프로테아 얼터 보구: 1개당 보구 위력 20%, 최대 3개). mcn: 세는 수의 상한
+    if (f.funcType === 'addStateShortUserEquipSkillAvailable') {
+      const strip = (l) => l && l.map(({ ParamAddMaxCount, TypeIndividualityEachFunc, ...x }) => x);
+      const o = compactFn({ ...f, funcType: 'addStateShort', svals: strip(f.svals), svals2: strip(f.svals2), svals3: strip(f.svals3), svals4: strip(f.svals4), svals5: strip(f.svals5) }, levels, np, pos);
+      return o && { ...o, mcn: f.svals[0]?.ParamAddMaxCount ?? 1 };
+    }
+    // 쓸 수 있는 마술예장 스킬의 쿨타임을 늘린다(같은 보구): n개까지
+    if (f.funcType === 'extendUserEquipSkill') {
+      return np && f.svals[0]?.OnlyAvailableSkill ? { t: 'extendMc', tg: 'self', sv: { Rate: f.svals[0].Rate ?? 1000, Value: f.svals[0].Value ?? 0 }, mcn: f.svals[0].UserEquipSkillMaxTargetNum ?? 3 } : null;
+    }
     // 필드에 거는 버프(플로라 보구): 지금 필드에 있는 아군 전체(FieldBuffApplyTarget 1) 또는 적 전체(2)에게 거는 버프로 옮긴다.
     // 실제로는 뒤에 나오는 아군·적에게도 걸리지만 그것은 옮기지 않는다(불리한 쪽).
     if (f.funcType === 'addStateShortToField' || f.funcType === 'addStateToField') {
@@ -482,6 +494,8 @@ export function makeCompact(triggerSkills) {
     if (buffs) o.b = buffs;
     // 선택형 스킬: 여러 효과 중 하나만 고르는 스킬의 선택지 번호
     if (f.svals[0]?.ActSelectIndex !== undefined) o._sel = f.svals[0].ActSelectIndex;
+    // 대상에 따라 갈리는 스킬의 가지: os 자신을 대상으로 했을 때만, ns 다른 아군을 대상으로 했을 때만
+    if (f._ts !== undefined) o[f._ts ? 'os' : 'ns'] = 1;
     return o;
   }
 
@@ -513,6 +527,21 @@ export function makeCompact(triggerSkills) {
   const RETREAT_SKILL = new Set([970409]);
   function compactSkill(k, levels, npCard = 0, start = false, forceSel) {
     const sc = k.script || {};
+    // 대상이 자신인지 아닌지에 따라 효과가 갈리는 스킬(script.condBranchSkillInfo): 본체의 효과 목록은 비어 있고 가지 스킬에 들어 있다.
+    // 두 가지의 효과를 합쳐 담되, 양쪽에 똑같이 있는 효과는 한 번만 담고, 한쪽에만 있는 효과에는 조건(_ts: 1 자신 대상, 0 다른 아군 대상)을 단다.
+    // 가지 스킬을 받아 두지 않았거나 조건이 이 꼴이 아니면 효과 없는 스킬로 남는다(불리한 쪽).
+    const br = sc.condBranchSkillInfo;
+    if (br?.length === 2 && br.every((b) => b.condType === 'isSelfTarget' && b.condValue?.length === 1 && triggerSkills?.[b.skillId]) && br[0].condValue[0] !== br[1].condValue[0]) {
+      const sig = (f) => JSON.stringify([f.funcType, f.funcTargetType, f.funcTargetTeam, f.svals, (f.buffs || []).map((x) => x.id), f.functvals]);
+      const lists = br.map((b) => triggerSkills[b.skillId].functions);
+      const fns = [];
+      lists.forEach((list, bi) => list.forEach((f) => {
+        const twin = lists[1 - bi].some((g) => sig(g) === sig(f));
+        if (twin && bi === 1) return;
+        fns.push(twin ? f : { ...f, _ts: br[bi].condValue[0] });
+      }));
+      k = { ...k, functions: fns };
+    }
     // 스타 수·낮은 HP를 요구하는 스킬은 조건을 계산할 수 없으므로 쓰지 않는 것으로 본다
     // 쓰면 턴 종료 시 자신이 후열로 물러나는 스킬(수영복 클로에 2스)도 쓰지 않는다: 물러나는 것을 계산하지 않는다
     const retreat = k.functions.some((f) => (f.buffs || []).some((b) => b.type === 'delayFunction') && RETREAT_SKILL.has(f.svals?.[0]?.Value));

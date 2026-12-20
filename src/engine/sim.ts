@@ -322,6 +322,17 @@ const barred = (fn: Fn, a: Actor) => !!fn.ntv?.some((t) => actorTraits(a).includ
 /** 스킬·보구의 부가 효과 1개를 적용한다. 반환값: 효과가 적어도 한 대상에게 들어갔는가(뒤따르는 조건부 효과의 판정에 쓴다). */
 function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | undefined, oc = 1, foes?: Enemy[]): boolean {
   if (fn.bp && bpPhase(user) < fn.bp) return false; // 게이지 단계 조건
+  if (!branchOk(fn, user, ally)) return false;
+  // 쓸 수 있는 마술예장 스킬 수에 비례하는 효과(킹프로테아 얼터 보구). 마술예장이 없으면 0개다. 령주는 세지 않는다.
+  if (fn.mcn) {
+    const m = s.master;
+    const open = m ? m.cd.map((c, i) => (c === 0 && m.cfg.svt.skills[i] !== COMMAND_SPELL ? i : -1)).filter((i) => i >= 0).slice(0, fn.mcn) : [];
+    if (fn.t === 'extendMc') { for (const i of open) m!.cd[i] += svAt(fn, lvIdx, oc).Value ?? 0; return open.length > 0; }
+    if (!open.length) return false;
+    const mul = (v: Sv): Sv => ({ ...v, Value: (v.Value ?? 0) * open.length });
+    const scale = (x: Sv | Sv[]) => (Array.isArray(x) ? x.map(mul) : mul(x));
+    return applyFn(s, user, { ...fn, mcn: undefined, sv: scale(fn.sv), oc: fn.oc?.map(scale) as Fn['oc'] }, lvIdx, ally, oc, foes);
+  }
   const sv = svAt(fn, lvIdx, oc);
   // 확률 효과는 실패로 가정한다. 단, 아군에게 거는 버프는 쓰는 쪽의 강화 성공률 UP과 받는 쪽의 받는 강화 성공률 UP을 더해
   // 100% 이상이면 확정이다(아래에서 대상별로 가린다). 적에게 거는 약화는 적의 내성을 알 수 없으므로 실패로 둔다.
@@ -809,7 +820,9 @@ const skillBlocked = (a: Actor) => a.buffs.some((b) => b.t === 'stun' || b.t ===
 const locksNp = (b: BuffDef, who?: Actor) => b.t === 'stun' || b.t === 'sealNp' || (b.t === 'sealCard' && (!who || sealsCard(b, who)));
 const locksAny = (b: BuffDef) => locksNp(b);
 /** 효과 f를 user가 target을 골라 썼을 때 who에게 걸리는가(제외 조건 ntv에 걸리는 대상은 뺀다) */
-const covers = (f: Fn, user: Actor, target: Actor, who: Actor) => (f.tg === 'self' ? user === who : f.tg === 'ptOther' || f.tg === 'ptOtherFull' ? user !== who : f.tg === 'ptOne' ? target === who : f.tg === 'ptAll' || f.tg === 'ptFull') && !barred(f, who);
+/** 대상에 따라 갈리는 스킬(패션립 3스, 하산 사바흐 2스)의 효과가 이 대상 선택에서 발동하는가 */
+const branchOk = (f: Fn, user: Actor, target: Actor | undefined) => !(f.os && target !== user) && !(f.ns && target === user);
+const covers = (f: Fn, user: Actor, target: Actor, who: Actor) => branchOk(f, user, target) && (f.tg === 'self' ? user === who : f.tg === 'ptOther' || f.tg === 'ptOtherFull' ? user !== who : f.tg === 'ptOne' ? target === who : f.tg === 'ptAll' || f.tg === 'ptFull') && !barred(f, who);
 /** a가 약화 무효 등으로 상태 d를 막는가(막으면 횟수를 쓴다) */
 const wardOf = (a: Actor, d: { v?: number[]; fc?: number }) => (d.fc || !d.v ? undefined : a.buffs.find((b) => b.t === 'avoidState' && b.count !== 0 && b.d.im?.some((t) => d.v!.includes(t))));
 function warded(a: Actor, d: { v?: number[]; fc?: number }): boolean {
@@ -881,7 +894,7 @@ function chargeFor(r: SkillRef, target: Actor, s?: State): number {
   if (s && starShort(s, r) && !available(s).some((x) => givesStar(x))) return 0;
   let sum = 0;
   for (const fn of skillFns(r)) {
-    if (fn.t !== 'gainNp' || !gateOpen(s, r.a, skillFns(r), fn)) continue;
+    if (fn.t !== 'gainNp' || !gateOpen(s, r.a, skillFns(r), fn) || !branchOk(fn, r.a, target)) continue;
     if (s && s.stars < (svAt(fn, skillLvOf(r) - 1).StarHigher ?? 0)) continue;
     const hit = fn.tg === 'self' ? r.a === target
       : fn.tg === 'ptAll' || fn.tg === 'ptFull' || fn.tg === 'ptOne' ? true
@@ -989,6 +1002,7 @@ function useful(s: State, r: SkillRef, target: Actor): boolean {
   if (s.ctx.stateful) return true;
   const lv = skillLvOf(r) - 1;
   for (const fn of skillFns(r)) {
+    if (!branchOk(fn, r.a, target)) continue;
     const rate = svAt(fn, lv).Rate;
     // 확률 효과는 실패로 본다(성공률 UP으로 확정이 된 아군 버프는 아래에서 따로 가린다)
     const chance = rate !== undefined && rate < 1000;

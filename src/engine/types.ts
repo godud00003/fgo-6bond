@@ -49,6 +49,10 @@ export interface BuffDef {
 }
 export interface Fn {
   t: string; tg: string; sv: Sv | Sv[]; tv?: number[]; qtv?: number[]; b?: BuffDef[];
+  /** 대상에 따라 갈리는 스킬의 가지: os 스킬의 대상이 사용자 자신일 때만, ns 다른 아군일 때만 발동한다 */
+  os?: 1; ns?: 1;
+  /** 지금 쓸 수 있는 마술예장 스킬 수(상한 mcn)만큼 수치가 곱해진다. t가 extendMc면 그 스킬들의 쿨타임을 Value만큼 늘린다(킹프로테아 얼터 보구). */
+  mcn?: number;
   /** 사용자의 게이지 단계(Servant.bp)가 이 값 이상일 때만 발동한다 */
   bp?: number;
   /** 이 특성·상태를 하나도 갖지 않은 대상에게만 들어간다 */
