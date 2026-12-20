@@ -274,22 +274,36 @@ export function makeCompact(triggerSkills) {
       buffs = f.buffs.filter((b) => (BUFFS.has(b.type) || (toEnemy && ENEMY_BUFFS.has(b.type))) && b.script?.HP_LOWER === undefined).map((b) => {
         const o = { t: b.type };
         // 보유자가 특정 특성(또는 필드 특성)을 가질 때만 켜지는 버프
-        const need = [b.script?.INDIVIDUALITIE, ...(b.script?.INDIVIDUALITIE_OR || [])].filter(Boolean).map((t) => t.id);
+        const need = [b.script?.INDIVIDUALITIE, ...(b.script?.INDIVIDUALITIE_OR || [])].filter(Boolean);
         // 근성의 INDIVIDUALITIE는 반대 뜻이다(근성 봉인 상태면 발동하지 않는다): 조건으로 옮기지 않는다
-        if (need.length && b.type !== 'guts') o.si = need;
+        if (b.type !== 'guts') {
+          // '그 특성이 없을 때'(negative)만 켜지는 버프는 판정하지 않으므로 뺀다
+          if (need.some((t) => t.negative)) return null;
+          if (need.length) o.si = ids(need);
+        }
+        // 필드의 아군 중에 이 특성을 모두 가진(n은 하나도 갖지 않은) 서번트가 있을 때만 켜지는 버프(네모/노아 3스: 필드에 동물이 있는 동안)
+        const and = b.script?.INDIVIDUALITIE_AND;
+        if (and?.length) { o.fa = { p: ids(and.filter((t) => !t.negative)) }; const n = ids(and.filter((t) => t.negative)); if (n.length) o.fa.n = n; }
         if (b.ckSelfIndv?.length) o.cs = ids(b.ckSelfIndv);
-        if (b.ckOpIndv?.length) o.co = ids(b.ckOpIndv);
+        // 상대의 특성 조건: '그 특성이 아닌 상대'(negative)는 nco로 따로 적는다(킹프로테아 얼터 3스: [초거대]가 아닌 적 특공)
+        const opPos = (b.ckOpIndv || []).filter((t) => !t.negative || b.type === 'guts'), opNeg = (b.ckOpIndv || []).filter((t) => t.negative && b.type !== 'guts');
+        if (opPos.length) o.co = ids(opPos);
+        if (opNeg.length) o.nco = ids(opNeg);
+        // 조건의 특성을 전부 가져야 하는 버프(세이 쇼나곤 보구: [중립]이면서 [서번트]인 적 특공)
+        if (b.script?.checkIndvType === 1 && ((b.ckSelfIndv || []).length > 1 || (b.ckOpIndv || []).length > 1)) o.all = 1;
         if (b.vals?.length) o.v = ids(b.vals);
         const ur = b.script?.UpBuffRateBuffIndiv;
         if (ur?.length) o.ur = ids(ur);
         return o;
-      });
+      }).filter(Boolean);
       buffs.push(...turnEnd);
       // 약화 무효 등: 디메리트(스턴·봉인)를 막는 데 쓴다. im은 막는 상태의 특성이다.
       if (!toEnemy && (f.svals[0]?.Rate ?? 0) >= 1000) for (const b of f.buffs) if (b.type === 'avoidState' && b.ckOpIndv?.length) buffs.push({ t: 'avoidState', im: ids(b.ckOpIndv) });
       // 디메리트: 확정으로 걸리는 것만 옮긴다(확률인 것은 걸리지 않는 것으로 본다)
       if (!toEnemy && (f.svals[0]?.Rate ?? 0) >= 1000) for (const b of f.buffs) {
         if (LOCKS[b.type]) buffs.push({ t: LOCKS[b.type], v: ids(b.vals), ...(f.svals[0]?.ForceAddState ? { fc: 1 } : {}) });
+        // 카드 봉인(노크나레아 3스의 Arts 봉인): 그 종류의 커맨드 카드와 보구를 쓸 수 없다. cs는 막히는 카드의 특성이다.
+        else if (b.type === 'donotActCommandtype' && b.ckSelfIndv?.length) buffs.push({ t: 'sealCard', cs: ids(b.ckSelfIndv), v: ids(b.vals), ...(f.svals[0]?.ForceAddState ? { fc: 1 } : {}) });
         else if (b.type === 'delayFunction') { const dl = delayFx(f.svals[0]?.Value); if (dl) buffs.push({ t: 'delay', dl }); }
       }
       if (!toEnemy) for (const b of f.buffs) if (afterNpBuff(b)) { const an = afterNpFx(f.svals[0]?.Value); if (an) buffs.push({ t: 'afterNp', an }); }
@@ -325,8 +339,16 @@ export function makeCompact(triggerSkills) {
       });
       if (ocs.some((x) => JSON.stringify(x) !== JSON.stringify(o.sv))) o.oc = ocs;
     }
+    // 대상 조건: 이 특성 중 하나를 가진 대상(tv), 이 특성을 하나도 갖지 않은 대상(ntv, 원본의 negative)
+    const posTv = (f.functvals || []).filter((t) => !t.negative), negTv = (f.functvals || []).filter((t) => t.negative);
+    // 대상 조건이 '특성을 모두 가진 대상'의 묶음으로 적힌 것(길가메시 1스: [서번트]이면서 [천 속성]인 아군). 묶음 중 하나만 맞으면 된다.
+    const groups = (f.overWriteTvalsList || []).filter((g) => g.length);
     if (COUNT_FN.has(f.funcType) && f.traitVals?.length) o.tv = ids(f.traitVals);
-    else if (f.functvals?.length) o.tv = ids(f.functvals);
+    else if (groups.length) o.tva = groups.map(ids);
+    // 대상이 아니라 필드의 적이 그 특성을 가질 때 발동하는 효과(마슈 보구: [인류의 위협] 적이 있을 때 보구 위력 UP)
+    else if (posTv.length && f.svals[0]?.FuncCheckTargetIndividualityTargetType === 6) o.etv = ids(posTv);
+    else if (posTv.length) o.tv = ids(posTv);
+    if (negTv.length) o.ntv = ids(negTv);
     if (f.funcquestTvals?.length) o.qtv = ids(f.funcquestTvals);
     if (buffs) o.b = buffs;
     // 선택형 스킬: 여러 효과 중 하나만 고르는 스킬의 선택지 번호
@@ -390,7 +412,7 @@ export function makeCompact(triggerSkills) {
     // 즉사는 그 뒤에 공격이 이어질 때만 남긴다(공격 뒤의 즉사는 NP 회수와 무관하다)
     let fn = resolveFns(n.functions, all.filter((f, i) => f.t !== 'instantDeath' || all.slice(i + 1).some((x) => DAMAGE.has(x.t))));
     // 디메리트만 남은 보구는 효과가 없는 보구로 둔다(쓸 이유가 없다)
-    const demerit = (f) => !!f.b && f.b.every((b) => ['stun', 'sealNp', 'sealSkill', 'delay'].includes(b.t));
+    const demerit = (f) => !!f.b && f.b.every((b) => ['stun', 'sealNp', 'sealSkill', 'sealCard', 'delay'].includes(b.t));
     if (fn.every(demerit)) fn = [];
     const dmgFn = fn.find((f) => DAMAGE.has(f.t));
     const np = {

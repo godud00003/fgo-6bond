@@ -9,6 +9,12 @@ export interface ClassBoard { id: number; name: string; cls: string[]; sq: Recor
 export type ClassScore = Record<string, number[]>;
 export interface BuffDef {
   t: string; cs?: number[]; co?: number[]; v?: number[]; ur?: number[];
+  /** 상대가 이 특성을 갖지 않을 때 적용된다(co와 함께 있으면 둘 중 하나만 맞아도 된다) */
+  nco?: number[];
+  /** cs·co의 특성을 전부 만족해야 적용된다(없으면 하나만 맞아도 된다) */
+  all?: number;
+  /** 필드의 아군 중에 p를 모두 갖고 n을 하나도 갖지 않은 서번트가 있을 때만 걸리는 버프 */
+  fa?: { p: number[]; n?: number[] };
   /** 보유자가 이 특성 중 하나(또는 필드 특성)를 가질 때만 걸리는 버프 */
   si?: number[];
   /** t가 'turnEnd'일 때: 턴 종료 시 보유자에게 일어나는 일 */
@@ -24,6 +30,12 @@ export interface BuffDef {
 }
 export interface Fn {
   t: string; tg: string; sv: Sv | Sv[]; tv?: number[]; qtv?: number[]; b?: BuffDef[];
+  /** 이 특성·상태를 하나도 갖지 않은 대상에게만 들어간다 */
+  ntv?: number[];
+  /** 대상 조건의 묶음: 한 묶음의 특성을 모두 가진 대상에게만 들어간다(묶음 중 하나만 맞으면 된다) */
+  tva?: number[][];
+  /** 필드의 적 중에 이 특성을 가진 적이 있을 때만 발동한다 */
+  etv?: number[];
   /** 오버차지 2~5단계의 수치(보구만, 1단계와 다를 때만) */
   oc?: (Sv | Sv[])[];
   /** 스타를 이만큼 소비해야 붙는 추가 효과(스킬의 star만큼 한 번 소비하면 그 스킬의 st 효과가 모두 붙는다) */

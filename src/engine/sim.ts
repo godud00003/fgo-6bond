@@ -223,6 +223,8 @@ function gateOpen(s: State | undefined, user: Actor, fns: Fn[], fn: Fn): boolean
     : pre.tg === 'ptOther' || pre.tg === 'ptOtherFull' ? s.actors.filter((a) => a !== user) : [];
   return pool.some((a) => pre.tv!.some((t) => actorTraits(a).includes(t) || a.buffs.some((b) => b.d.v?.includes(t))));
 }
+/** 효과의 제외 조건(ntv)에 걸려 a에게는 들어가지 않는가 */
+const barred = (fn: Fn, a: Actor) => !!fn.ntv?.some((t) => actorTraits(a).includes(t) || a.buffs.some((b) => b.d.v?.includes(t)));
 /** 스킬·보구의 부가 효과 1개를 적용한다. 반환값: 효과가 적어도 한 대상에게 들어갔는가(뒤따르는 조건부 효과의 판정에 쓴다). */
 function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | undefined, oc = 1): boolean {
   const sv = svAt(fn, lvIdx, oc);
@@ -232,6 +234,8 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
   if (chance && (!fn.b || fn.tg.startsWith('enemy'))) return false;
   // 필드의 적이 일정 수 이하일 때만 발동하는 효과(아소카왕 보구)
   if (fn.ec !== undefined && alive(s).length > fn.ec) return false;
+  // 필드에 그 특성의 적이 있을 때만 발동하는 효과(마슈 보구)
+  if (fn.etv?.length && !alive(s).some((e) => fn.etv!.some((t) => enemyTraits(e).includes(t)))) return false;
   const field = fieldTraits(s);
   if (fn.qtv?.length && !fn.qtv.some((t) => field.includes(t))) return false;
   if (fn.t === 'addFieldChangeToField') { for (const t of sv.FieldIndividuality ?? []) s.fieldAdd.push({ trait: t, turn: sv.Turn ?? -1 }); return true; }
@@ -282,6 +286,15 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
     allies = allies.filter((a) => has(actorTraits(a), a.buffs));
     enemies = enemies.filter((e) => has(enemyTraits(e), e.buffs));
   }
+  if (fn.tva?.length) {
+    const fits = (traits: number[], buffs: Buff[]) => fn.tva!.some((g) => g.every((t) => traits.includes(t) || buffs.some((b) => b.d.v?.includes(t))));
+    allies = allies.filter((a) => fits(actorTraits(a), a.buffs));
+    enemies = enemies.filter((e) => fits(enemyTraits(e), e.buffs));
+  }
+  if (fn.ntv?.length) {
+    allies = allies.filter((a) => !barred(fn, a));
+    enemies = enemies.filter((e) => !fn.ntv!.some((t) => enemyTraits(e).includes(t) || e.buffs.some((b) => b.d.v?.includes(t))));
+  }
   // 확률 효과이거나, 쓰는 쪽의 버프 부여 성공률이 깎여 있으면 대상별로 확정인지 가린다
   const g = fn.b && allies.length ? grantRate(s, user, fn) : 0;
   if (chance || g < 0) {
@@ -303,6 +316,8 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
       const mk = (): Buff => ({ t: d.t, val: v, turn: sv.Turn ?? -1, count: sv.Count ?? -1, d });
       if (d.t === 'fieldIndividuality') s.fieldBuff = true;
       // 특성 조건이 붙은 버프는 보유자나 필드가 그 특성을 가질 때만 건다
+      // 필드에 조건에 맞는 아군이 있어야 걸리는 버프(네모/노아 3스). 건 뒤에 그 아군이 물러나도 유지되는 것으로 본다.
+      if (d.fa && !s.actors.some((x) => d.fa!.p.every((t) => actorTraits(x).includes(t)) && !d.fa!.n?.some((t) => actorTraits(x).includes(t)))) continue;
       const ok = (a: Actor) => !d.si?.length || d.si.some((t) => actorTraits(a).includes(t) || field.includes(t) || a.buffs.some((b) => b.d.v?.includes(t)));
       for (const a of allies) if (ok(a) && !warded(a, d)) { a.buffs.push(mk()); hit = true; }
       for (const e of enemies) { e.buffs.push(mk()); hit = true; }
@@ -314,12 +329,19 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
 /** 공격자 쪽 버프가 이번 보구 공격에 적용되는지 */
 function attackerBuffApplies(b: Buff, attTraits: number[], card: string, defTraits: number[]): boolean {
   const cs = b.d.cs;
+  if (b.d.all) {
+    // 전부 만족해야 하는 조건(예: [중립]이면서 [서번트]인 적)
+    if (cs?.some((x) => (isCardTrait(x) ? x !== CARD_TRAIT[card] && x !== NP_CARD_TRAIT : !attTraits.includes(x)))) return false;
+    return !b.d.co?.some((x) => !defTraits.includes(x)) && !b.d.nco?.some((x) => defTraits.includes(x));
+  }
   if (cs?.length) {
     const cardIds = cs.filter(isCardTrait);
     const other = cs.filter((x) => !isCardTrait(x));
     if (cardIds.length && !cardIds.includes(CARD_TRAIT[card]) && !cardIds.includes(NP_CARD_TRAIT)) return false;
     if (other.length && !other.some((x) => attTraits.includes(x))) return false;
   }
+  // '그 특성이 아닌 상대' 조건: co 중 하나를 갖거나 nco 중 하나를 갖지 않으면 된다
+  if (b.d.nco?.length) return !!b.d.co?.some((x) => defTraits.includes(x)) || b.d.nco.some((x) => !defTraits.includes(x));
   return hasAny(b.d.co, defTraits);
 }
 /** 적에게 걸린 디버프가 이번 보구 공격에 적용되는지 */
@@ -555,12 +577,16 @@ const needStar = (a: Actor) => a.cfg.svt.np?.needStar ?? 0;
 /** 카드를 고르는 시점에 보구를 쓸 수 있는가: NP 100% 이상, 스타 조건이 있으면 그만큼의 스타 */
 const npReady = (s: State, a: Actor) => a.gauge >= 10000 && !npBlocked(a) && s.stars >= needStar(a);
 /** 스턴이나 보구 봉인으로 이번 턴에 보구를 쓸 수 없다(스킬·보구의 디메리트) */
-const npBlocked = (a: Actor) => a.buffs.some((b) => b.t === 'stun' || b.t === 'sealNp');
+const npBlocked = (a: Actor) => a.buffs.some((b) => locksNp(b.d, a));
+/** 카드 봉인 d가 a의 보구 카드를 막는가(Arts 봉인이면 Arts 보구를 쓸 수 없다) */
+const sealsCard = (d: BuffDef, a: Actor) => !!a.cfg.svt.np && !!d.cs?.includes(CARD_TRAIT[a.cfg.svt.np.card]);
 /** 스턴이나 스킬 봉인으로 이번 턴에 스킬을 쓸 수 없다 */
 const skillBlocked = (a: Actor) => a.buffs.some((b) => b.t === 'stun' || b.t === 'sealSkill');
-const locksNp = (b: BuffDef) => b.t === 'stun' || b.t === 'sealNp';
-/** 효과 f를 user가 target을 골라 썼을 때 who에게 걸리는가 */
-const covers = (f: Fn, user: Actor, target: Actor, who: Actor) => (f.tg === 'self' ? user === who : f.tg === 'ptOther' || f.tg === 'ptOtherFull' ? user !== who : f.tg === 'ptOne' ? target === who : f.tg === 'ptAll' || f.tg === 'ptFull');
+/** 보구를 막는 상태인가. who를 주면 카드 봉인은 who의 보구 카드가 그 종류일 때만 센다. */
+const locksNp = (b: BuffDef, who?: Actor) => b.t === 'stun' || b.t === 'sealNp' || (b.t === 'sealCard' && (!who || sealsCard(b, who)));
+const locksAny = (b: BuffDef) => locksNp(b);
+/** 효과 f를 user가 target을 골라 썼을 때 who에게 걸리는가(제외 조건 ntv에 걸리는 대상은 뺀다) */
+const covers = (f: Fn, user: Actor, target: Actor, who: Actor) => (f.tg === 'self' ? user === who : f.tg === 'ptOther' || f.tg === 'ptOtherFull' ? user !== who : f.tg === 'ptOne' ? target === who : f.tg === 'ptAll' || f.tg === 'ptFull') && !barred(f, who);
 /** a가 약화 무효 등으로 상태 d를 막는가(막으면 횟수를 쓴다) */
 const wardOf = (a: Actor, d: { v?: number[]; fc?: number }) => (d.fc || !d.v ? undefined : a.buffs.find((b) => b.t === 'avoidState' && b.count !== 0 && b.d.im?.some((t) => d.v!.includes(t))));
 function warded(a: Actor, d: { v?: number[]; fc?: number }): boolean {
@@ -572,7 +598,7 @@ function warded(a: Actor, d: { v?: number[]; fc?: number }): boolean {
 /** who의 디메리트(특성 v)를 막아 주거나(shield: 약화 무효) 지워 주는(cleanse: 약화 해제) 지금 쓸 수 있는 스킬 */
 function aidFor(s: State, who: Actor, v: number[], kind: 'shield' | 'cleanse', except?: SkillRef): SkillRef | undefined {
   return available(s).find((r) => !(except && r.a === except.a && r.i === except.i)
-    && !skillFns(r).some((f) => f.b?.some(locksNp))
+    && !skillFns(r).some((f) => f.b?.some(locksAny))
     && skillFns(r).some((f) => covers(f, r.a, who, who) && (kind === 'shield'
       ? !!f.b?.some((b) => b.t === 'avoidState' && b.im?.some((t) => v.includes(t)))
       : f.t === 'subState' && !!f.cl && !!f.tv?.some((t) => v.includes(t)))));
@@ -583,7 +609,7 @@ function aidFor(s: State, who: Actor, v: number[], kind: 'shield' | 'cleanse', e
  */
 function blocksNp(r: SkillRef, target: Actor, s?: State): boolean {
   for (const f of skillFns(r)) for (const b of f.b ?? []) {
-    if (!locksNp(b) || !covers(f, r.a, target, target)) continue;
+    if (!locksNp(b, target) || !covers(f, r.a, target, target)) continue;
     if (!s || s.noAid || b.fc || !b.v) return true;
     if (wardOf(target, b) || aidFor(s, target, b.v, 'shield', r) || aidFor(s, target, b.v, 'cleanse', r)) continue;
     return true;
@@ -593,13 +619,13 @@ function blocksNp(r: SkillRef, target: Actor, s?: State): boolean {
 /** 스턴·보구 봉인이 걸린 a를 약화 해제 스킬로 풀어 준다(쓸 수 있는 것이 있을 때) */
 function unblock(s: State, a: Actor, log?: TurnLog) {
   if (s.noAid || !npBlocked(a)) return;
-  const v = a.buffs.filter((b) => locksNp(b.d) && !b.d.fc).flatMap((b) => b.d.v ?? []);
-  if (a.buffs.some((b) => locksNp(b.d) && (b.d.fc || !b.d.v))) return; // 지울 수 없는 것이 섞여 있다
+  const v = a.buffs.filter((b) => locksNp(b.d, a) && !b.d.fc).flatMap((b) => b.d.v ?? []);
+  if (a.buffs.some((b) => locksNp(b.d, a) && (b.d.fc || !b.d.v))) return; // 지울 수 없는 것이 섞여 있다
   const r = aidFor(s, a, v, 'cleanse');
   if (r) useSkill(s, r, a, log);
 }
 /** a가 스턴·보구 봉인으로 막혀 있고 풀어 줄 스킬도 없다 */
-const stuck = (s: State, a: Actor) => npBlocked(a) && (s.noAid || a.buffs.some((b) => locksNp(b.d) && (b.d.fc || !b.d.v)) || !aidFor(s, a, a.buffs.filter((b) => locksNp(b.d)).flatMap((b) => b.d.v ?? []), 'cleanse'));
+const stuck = (s: State, a: Actor) => npBlocked(a) && (s.noAid || a.buffs.some((b) => locksNp(b.d, a) && (b.d.fc || !b.d.v)) || !aidFor(s, a, a.buffs.filter((b) => locksNp(b.d, a)).flatMap((b) => b.d.v ?? []), 'cleanse'));
 
 const dealers = (s: State) => s.actors.filter((a) => a.cfg.role === 'dealer' && a.cfg.svt.np?.dmg && !a.disabled);
 
@@ -704,6 +730,8 @@ function buffFits(s: State, d: BuffDef, a: Actor): boolean {
       if (other.length && !other.some((x) => a.cfg.svt.traits.includes(x))) return false;
     }
   }
+  if (d.nco?.length) return true;
+  if (d.all) return s.ctx.dynTraits || !d.co?.some((x) => !s.ctx.enemyTraits.has(x));
   return s.ctx.dynTraits || !d.co?.length || d.co.some((x) => s.ctx.enemyTraits.has(x));
 }
 /**
@@ -743,8 +771,8 @@ const buffSkills = (s: State, target: Actor) => {
   const wantStar = s.actors.some((a) => !a.disabled && a.cfg.svt.skills.some((k, i) => !!k.star && a.cd[i] === 0 && s.stars < k.star));
   // 디메리트를 막거나 지우는 데 필요한 약화 무효·약화 해제 스킬은 버프용으로 먼저 써 버리지 않는다(필요한 때 끼워 쓴다)
   const all = available(s);
-  const lockV = s.noAid ? [] : all.flatMap((r) => skillFns(r).flatMap((f) => (f.b ?? []).filter((b) => locksNp(b) && !b.fc && !!b.v && covers(f, r.a, target, target)).flatMap((b) => b.v!)));
-  const aid = (r: SkillRef) => lockV.length > 0 && !skillFns(r).some((f) => f.b?.some(locksNp))
+  const lockV = s.noAid ? [] : all.flatMap((r) => skillFns(r).flatMap((f) => (f.b ?? []).filter((b) => locksNp(b, target) && !b.fc && !!b.v && covers(f, r.a, target, target)).flatMap((b) => b.v!)));
+  const aid = (r: SkillRef) => lockV.length > 0 && !skillFns(r).some((f) => f.b?.some(locksAny))
     && skillFns(r).some((f) => (f.t === 'subState' && !!f.cl && !!f.tv?.some((t) => lockV.includes(t))) || !!f.b?.some((b) => b.t === 'avoidState' && b.im?.some((t) => lockV.includes(t))));
   return all.filter((r) => !aid(r) && ((hasBuff(r) && useful(s, r, target)) || (wantStar && givesStar(r))));
 };
@@ -770,9 +798,9 @@ function useSkill(s: State, r: SkillRef, target: Actor, log?: TurnLog) {
   if (skillBlocked(r.a)) return;
   const sk = r.a.cfg.svt.skills[r.i];
   // 자신·대상의 보구를 막는 디메리트가 있는 스킬: 쓸 수 있는 약화 무효를 먼저 걸고, 걸린 뒤에는 약화 해제로 푼다
-  const locked = s.noAid ? [] : [...new Set([target, r.a])].filter((who) => who !== s.master && !!who.cfg.svt.np?.dmg && sk.fn.some((f) => covers(f, r.a, target, who) && f.b?.some((b) => locksNp(b) && !b.fc && !!b.v)));
+  const locked = s.noAid ? [] : [...new Set([target, r.a])].filter((who) => who !== s.master && !!who.cfg.svt.np?.dmg && sk.fn.some((f) => covers(f, r.a, target, who) && f.b?.some((b) => locksNp(b, who) && !b.fc && !!b.v)));
   for (const who of locked) for (const f of sk.fn) for (const b of f.b ?? []) {
-    if (!locksNp(b) || b.fc || !b.v || !covers(f, r.a, target, who) || wardOf(who, b)) continue;
+    if (!locksNp(b, who) || b.fc || !b.v || !covers(f, r.a, target, who) || wardOf(who, b)) continue;
     const sh = aidFor(s, who, b.v, 'shield', r);
     if (sh) useSkill(s, sh, who, log);
   }
@@ -979,7 +1007,8 @@ function playTurn(s: State, mode: SimMode, log: TurnLog) {
   const main = ds.find((d) => reachable(s, d));
   const order = (list: SkillRef[], d: Actor) => skillOrder(s, list, d);
   if (mode === 'eager' && main) {
-    for (const r of order(buffSkills(s, main).filter((r) => !hasCharge(r) && !shortens(r)), main)) useSkill(s, r, main, log);
+    // 목록을 만든 뒤 앞선 스킬이 약화 무효를 써 버렸을 수 있으므로, 보구를 막는 디메리트는 쓰기 직전에 다시 가린다
+    for (const r of order(buffSkills(s, main).filter((r) => !hasCharge(r) && !shortens(r)), main)) if (!blocksNp(r, main, s)) useSkill(s, r, main, log);
   }
   // 쿨타임 단축으로 같은 턴에 다시 쓸 수 있게 된 스킬이 있으면 한 번 더 돈다
   for (let pass = 0; pass < 3; pass++) {
@@ -994,6 +1023,7 @@ function playTurn(s: State, mode: SimMode, log: TurnLog) {
         if (wouldClear(s)) break;
         // 쿨타임 단축은 줄일 쿨타임이 있을 때만 쓴다
         if (shortens(r) && !skillFns(r).some((f) => f.b || f.t !== 'shortenSkill') && !ready.cd.some((c) => c > 0) && !s.actors.some((a) => a !== ready && a.cd.some((c) => c > 0))) continue;
+        if (blocksNp(r, ready, s)) continue;
         useSkill(s, r, ready, log);
       }
     }
@@ -1188,7 +1218,7 @@ function playPlan(s: State, idx: number[], charge: number[], eager: boolean, all
   // 대상을 고르는 버프는 가장 뒤에 쏘는 대미지 보구(주 딜러가 있으면 주 딜러)에게 준다
   const target = dmg.find((a) => a.cfg.main) ?? dmg[dmg.length - 1];
   if (eager && target) {
-    for (const r of skillOrder(s, buffSkills(s, target).filter((r) => !hasCharge(r) && !shortens(r)), target)) useSkill(s, r, target, log);
+    for (const r of skillOrder(s, buffSkills(s, target).filter((r) => !hasCharge(r) && !shortens(r)), target)) if (!blocksNp(r, target, s)) useSkill(s, r, target, log);
   }
   for (let pass = 0; pass < 3; pass++) {
     const before = s.used;
