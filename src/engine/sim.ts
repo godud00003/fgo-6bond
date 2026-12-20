@@ -10,7 +10,7 @@ const CARD_NP: Record<string, number> = { arts: 3, buster: 0, quick: 1 };
 const isCardTrait = (id: number) => id >= 4001 && id <= 4008;
 const NP_CARD_TRAIT = 4007;
 
-interface Buff { t: string; val: number; turn: number; count: number; d: BuffDef; /** 적의 패시브(브레이크로 모습이 바뀌면 새 모습의 것으로 갈린다) */ pv?: boolean }
+interface Buff { t: string; val: number; turn: number; count: number; d: BuffDef; /** 수치가 다른 값에 비례하는 버프의 원래 수치(매턴 증가, 상태 수 비례) */ p?: Sv; /** 클래스 변경(overwriteBattleclass)으로 바뀐 클래스 */ cls?: string; /** 적의 패시브(브레이크로 모습이 바뀌면 새 모습의 것으로 갈린다) */ pv?: boolean }
 interface Actor {
   cfg: ActorCfg; gauge: number; buffs: Buff[]; cd: number[]; fired: boolean;
   /** 영구수면 등으로 더는 행동할 수 없다 */
@@ -38,8 +38,10 @@ interface State {
    * 공격 히트로 생기는 스타는 확률이라 세지 않고, 쓰지 않은 스타는 턴이 끝나면 사라진다(불리한 쪽).
    */
   stars: number;
-  /** 이번 턴의 보구 효과로 얻은 스타: 다음 턴에 쓸 수 있다 */
+  /** 이번 턴의 보구 효과·턴 종료 효과로 얻은 스타: 다음 턴에 쓸 수 있다 */
   starsNext: number;
+  /** 적의 턴이 한 번이라도 지났다: 아군 HP가 가득이어야 하는 효과는 그 뒤로 인정하지 않는다(HP를 계산하지 않으므로 불리한 쪽) */
+  enemyActed?: boolean;
   /** 기록을 재생하는 중: 디메리트를 막는 스킬을 알아서 끼워 쓰지 않는다(기록에 이미 들어 있다) */
   noAid?: boolean;
   /** 이번 웨이브를 맡고 나면 더 쓸 일이 없는 딜러. 행동 불능이 되는 스킬(꿈의 끝)을 써도 된다. */
@@ -226,7 +228,7 @@ function gateOpen(s: State | undefined, user: Actor, fns: Fn[], fn: Fn): boolean
 /** 효과의 제외 조건(ntv)에 걸려 a에게는 들어가지 않는가 */
 const barred = (fn: Fn, a: Actor) => !!fn.ntv?.some((t) => actorTraits(a).includes(t) || a.buffs.some((b) => b.d.v?.includes(t)));
 /** 스킬·보구의 부가 효과 1개를 적용한다. 반환값: 효과가 적어도 한 대상에게 들어갔는가(뒤따르는 조건부 효과의 판정에 쓴다). */
-function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | undefined, oc = 1): boolean {
+function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | undefined, oc = 1, foes?: Enemy[]): boolean {
   const sv = svAt(fn, lvIdx, oc);
   // 확률 효과는 실패로 가정한다. 단, 아군에게 거는 버프는 쓰는 쪽의 강화 성공률 UP과 받는 쪽의 받는 강화 성공률 UP을 더해
   // 100% 이상이면 확정이다(아래에서 대상별로 가린다). 적에게 거는 약화는 적의 내성을 알 수 없으므로 실패로 둔다.
@@ -248,7 +250,8 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
     case 'ptOther': case 'ptOtherFull': allies = s.actors.filter((a) => a !== user); break;
     case 'ptSelfAnotherFirst': { const o = s.actors.find((a) => a !== user); allies = o ? [o] : []; break; }
     case 'enemyAll': enemies = alive(s); break;
-    case 'enemy': { const e = pickEnemy(s); enemies = e ? [e] : []; break; }
+    // foes: 공격 시 발동 효과는 고른 적이 아니라 그 공격을 맞는 적에게 걸린다
+    case 'enemy': { const e = pickEnemy(s); enemies = foes ?? (e ? [e] : []); break; }
     default: return false;
   }
   const v = sv.Value ?? 0;
@@ -313,13 +316,27 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
   else if (fn.t === 'shortenSkill') for (const a of allies) a.cd = a.cd.map((c, i) => (sv.Value2 && sv.Value2 - 1 !== i ? c : Math.max(0, c - v)));
   else if (fn.b) {
     for (const d of fn.b) {
-      const mk = (): Buff => ({ t: d.t, val: v, turn: sv.Turn ?? -1, count: sv.Count ?? -1, d });
+      // 발동 효과를 담은 버프(공격 시 onAtk, 턴 종료 turnEnd, 턴 개시 turnStart)의 val은 발동하는 스킬의 레벨(Value2)이다
+      // 필드의 대상 수에 비례하는 버프(존 왕·하베트롯 보구): 거는 시점에 살아 있는 대상만 센다(쓰러진 대상도 세는 것으로 보이지만 불리한 쪽)
+      let add = 0;
+      if (sv.ParamAddField && sv.ParamAddValue) {
+        const fits = (l: number[][], tr: number[]) => l.some((g) => g.every((t) => tr.includes(t)));
+        const pf = sv.ParamAddField;
+        add = sv.ParamAddValue * ((pf.s ? s.actors.filter((x) => fits(pf.s!, actorTraits(x))).length : 0) + alive(s).filter((e) => fits(pf.o, enemyTraits(e))).length);
+      }
+      const dyn = sv.ParamAdd !== undefined || sv.ParamAddOpIndividuality !== undefined || sv.ParamAddSelfIndividuality !== undefined;
+      // 대상과 같은 클래스가 되는 버프(카즈라드롭 3스): 쓰는 시점에 노리는 적의 클래스를 적어 둔다
+      const toCls = d.t === 'overwriteBattleclass' ? pickEnemy(s)?.def.cls : undefined;
+      if (d.t === 'overwriteBattleclass' && !toCls) continue;
+      const mk = (): Buff => ({ t: d.t, val: d.at || d.dl?.fn ? sv.Value2 ?? 1 : v + add, turn: sv.Turn ?? -1, count: sv.Count ?? -1, d, ...(dyn ? { p: sv } : {}), ...(toCls ? { cls: toCls } : {}) });
+      // 같은 상태의 중첩 한도(킹프로테아의 [증식] 10개)
+      const full = (a: Actor) => !!sv.SameBuffLimitNum && a.buffs.filter((b) => b.d.v?.includes(sv.SameBuffLimitTargetIndividuality ?? -1)).length >= sv.SameBuffLimitNum;
       if (d.t === 'fieldIndividuality') s.fieldBuff = true;
       // 특성 조건이 붙은 버프는 보유자나 필드가 그 특성을 가질 때만 건다
       // 필드에 조건에 맞는 아군이 있어야 걸리는 버프(네모/노아 3스). 건 뒤에 그 아군이 물러나도 유지되는 것으로 본다.
       if (d.fa && !s.actors.some((x) => d.fa!.p.every((t) => actorTraits(x).includes(t)) && !d.fa!.n?.some((t) => actorTraits(x).includes(t)))) continue;
-      const ok = (a: Actor) => !d.si?.length || d.si.some((t) => actorTraits(a).includes(t) || field.includes(t) || a.buffs.some((b) => b.d.v?.includes(t)));
-      for (const a of allies) if (ok(a) && !warded(a, d)) { a.buffs.push(mk()); hit = true; }
+      const ok = (a: Actor) => !d.si?.length || !!sv.ParamAddSelfIndividuality || d.si.some((t) => actorTraits(a).includes(t) || field.includes(t) || a.buffs.some((b) => b.d.v?.includes(t)));
+      for (const a of allies) if (ok(a) && !warded(a, d) && !full(a)) { a.buffs.push(mk()); hit = true; }
       for (const e of enemies) { e.buffs.push(mk()); hit = true; }
     }
   }
@@ -353,6 +370,18 @@ function defenderBuffApplies(b: Buff, attTraits: number[], card: string): boolea
   return !other.length || other.some((x) => attTraits.includes(x));
 }
 
+/** 버프의 지금 수치: 대상·자신에게 걸린 해당 상태의 수에 비례해 커지는 것은 그만큼 더한다 */
+function buffVal(b: Buff, att: Actor, e: Enemy): number {
+  const p = b.p;
+  if (!p || !p.ParamAddValue) return b.val;
+  const cnt = (buffs: Buff[], list: number[]) => buffs.filter((x) => x.d.v?.some((t) => list.includes(t))).length;
+  let n = (p.ParamAddOpIndividuality ? cnt(e.buffs, p.ParamAddOpIndividuality) : 0) + (p.ParamAddSelfIndividuality ? cnt(att.buffs, p.ParamAddSelfIndividuality) : 0);
+  if (p.ParamAddMaxCount) n = Math.min(n, p.ParamAddMaxCount);
+  const add = n * p.ParamAddValue;
+  return b.val + (p.ParamAddMaxValue ? Math.min(add, p.ParamAddMaxValue) : add);
+}
+/** 클래스 변경으로 확실히 바뀌는 일반 클래스. 그 밖(비스트 등)은 변경이 무효일 수 있다. */
+const PLAIN_CLASS = new Set(['saber', 'archer', 'lancer', 'rider', 'caster', 'assassin', 'berserker', 'shielder', 'ruler', 'alterEgo', 'avenger', 'moonCancer', 'foreigner', 'pretender']);
 interface Mods { card: number; atk: number; power: number; np: number; gain: number; add: number; /** 적의 특수 내성(대미지에 따로 곱해진다) */ sdef: number }
 function mods(att: Actor, e: Enemy, card: string, pierceDef = false): Mods {
   const m: Mods = { card: 0, atk: 0, power: 0, np: 0, gain: 0, add: 0, sdef: 0 };
@@ -362,11 +391,11 @@ function mods(att: Actor, e: Enemy, card: string, pierceDef = false): Mods {
   for (const b of att.buffs) {
     // 상태 특공: 대상에게 그 상태(버프·디버프)가 걸려 있을 때만
     if (b.t === 'upDamageIndividualityActiveonly') {
-      if (b.d.co?.length && e.buffs.some((x) => x.d.v?.some((t) => b.d.co!.includes(t)))) m.power += b.val / 1000;
+      if (b.d.co?.length && e.buffs.some((x) => x.d.v?.some((t) => b.d.co!.includes(t)))) m.power += buffVal(b, att, e) / 1000;
       continue;
     }
     if (!attackerBuffApplies(b, aT, card, eT)) continue;
-    const v = b.val / 1000;
+    const v = buffVal(b, att, e) / 1000;
     switch (b.t) {
       case 'upDamageIndividuality': m.power += v; break;
       case 'upCommandall': m.card += v; break;
@@ -455,6 +484,7 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   const entry = { who: nameOf(a), np: np.name, hits: [] as TurnLog['nps'][0]['hits'], refund: 0 };
   const starsBefore = s.stars;
   let refund = 0;
+  const spent = a.gauge; // 이 보구에 소모한 NP(다른 아군의 '보구 사용 시 NP 환원' 계산용)
   a.gauge = 0;
   a.fired = true;
   const leaving: Actor[] = []; // 이 보구로 퇴장하는 아군
@@ -467,6 +497,26 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   const bonus = bonusDamageFns(np);
   let extra = bonus.reduce((n, f) => n + (svAt(f, a.cfg.npLv - 1, oc).Value ?? 0), 0);
   const ran: boolean[] = []; // 효과별 성공 여부(조건부 효과의 판정용). 공격과 즉사는 성공으로 치지 않는다(즉사는 확률이다).
+  /**
+   * 공격할 때 발동하는 효과(w: 'b' 대미지 전, 'a' 대미지 후). 공격을 맞는 적마다 한 번씩 발동하고 그만큼 횟수를 쓴다.
+   * 적에게 거는 효과는 맞는 적 각각에게(남은 횟수만큼), 자신·아군에게 오는 효과는 적이 몇이든 한 번만 센다(불리한 쪽).
+   */
+  const onAttack = (w: 'a' | 'b', hit: Enemy[]) => {
+    for (const b of a.buffs.slice()) {
+      if (b.t !== 'onAtk' || !b.d.at || b.d.at.w !== w || b.count === 0) continue;
+      const cards = b.d.cs?.filter(isCardTrait) ?? [];
+      if (cards.length && !cards.includes(CARD_TRAIT[np.card]) && !cards.includes(NP_CARD_TRAIT)) continue;
+      const k = b.count > 0 ? Math.min(b.count, hit.length) : hit.length;
+      if (!k) continue;
+      const done: boolean[] = [];
+      b.d.at.fn.forEach((g, gi) => {
+        if (gated(g, done)) return;
+        done[gi] = g.tg === 'enemy' ? applyFn(s, a, g, b.val - 1, a, 1, hit.slice(0, k).filter((e) => !e.dead)) : applyFn(s, a, g, b.val - 1, a);
+      });
+      if (b.count > 0) b.count -= k;
+    }
+  };
+  let struck: Enemy[] | null = null; // 첫 공격을 맞은 적(공격 시 발동 효과는 보구 한 번에 한 차례만 판정한다)
   for (let fi = 0; fi < np.fn.length; fi++) {
     const fn = np.fn[fi];
     if (bonus.includes(fn) || gated(fn, ran)) continue;
@@ -493,14 +543,28 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
     const value = sv.Value + extra;
     extra = 0;
     const targets = fn.tg === 'enemyAll' ? s.field.slice() : (() => { const e = pickEnemy(s); return e ? [e] : []; })();
+    if (!struck) { struck = targets.filter((e) => !e.dead); onAttack('b', struck); }
     for (const e of targets) {
       const m = mods(a, e, np.card, fn.t === 'damageNpPierce');
       const svt = a.cfg.svt;
-      const classAtk = (s.rel.classAttack[svt.cls] ?? 1000) / 1000;
-      // 적의 패시브가 클래스 상성을 덮어쓰면 그 배율을 쓴다(f: 무조건, m: 원래 상성이 더 클 때만)
-      const baseRel = s.rel.classRelation[svt.cls]?.[e.def.cls] ?? 1000;
-      const ov = e.def.rel?.[svt.cls];
-      const affinity = (ov ? (ov[1] === 'f' ? ov[0] : Math.min(baseRel, ov[0])) : baseRel) / 1000;
+      // 클래스 변경(카즈라드롭 3스): 가장 나중에 걸린 것의 클래스로 공격한다. 일반 클래스가 아닌 상대의 클래스로는 바뀌지 않을 수 있으므로
+      // 그때는 원래 클래스와 바뀐 클래스 중 불리한 쪽으로 계산한다. 클래스 보정(공격력 배율)은 둘 중 낮은 쪽을 쓴다.
+      const swap = a.buffs.filter((b) => b.t === 'overwriteBattleclass' && b.cls).pop()?.cls;
+      const relOf = (cls: string) => {
+        // 자신의 버프·패시브가 공격 상성을 덮어쓴다(f: 무조건, m: 원래 상성이 더 클 때만, l: 더 작을 때만)
+        let r = s.rel.classRelation[cls]?.[e.def.cls] ?? 1000;
+        for (const b of a.buffs) {
+          const c = b.t === 'overwriteClassRelation' ? b.d.cr?.[cls]?.[e.def.cls] : undefined;
+          if (c) r = c[1] === 'f' ? c[0] : c[1] === 'm' ? Math.min(r, c[0]) : Math.max(r, c[0]);
+        }
+        // 적의 패시브가 클래스 상성을 덮어쓰면 그 배율을 쓴다(f: 무조건, m: 원래 상성이 더 클 때만). 자신의 버프와 겹치면 불리한 쪽.
+        const base = s.rel.classRelation[cls]?.[e.def.cls] ?? 1000;
+        const ov = e.def.rel?.[cls];
+        const foe = (x: number) => (ov![1] === 'f' ? ov![0] : Math.min(x, ov![0]));
+        return ov ? Math.min(foe(base), foe(r)) : r;
+      };
+      const classAtk = Math.min(s.rel.classAttack[svt.cls] ?? 1000, swap ? s.rel.classAttack[swap] ?? 1000 : Infinity) / 1000;
+      const affinity = (!swap ? relOf(svt.cls) : PLAIN_CLASS.has(swap) ? relOf(swap) : Math.min(relOf(svt.cls), relOf(swap))) / 1000;
       const attr = (s.rel.attribute[svt.attr]?.[e.def.attr] ?? 1000) / 1000;
       // 무적 상태의 적에게는 대미지가 들어가지 않는다(오베론 보구에 맞은 적은 그 턴 동안 무적)
       const blocked = !pierce && e.buffs.some((b) => b.t === 'invincible' || (b.t === 'avoidance' && !sureHit));
@@ -548,6 +612,18 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
     if (b.count > 0) b.count--;
   }
   a.buffs = a.buffs.filter((b) => b.count !== 0);
+  // 공격 뒤 발동하는 효과: 이번 공격으로 얻은 버프는 이번 공격의 횟수 소모와 무관하므로 그 뒤에 건다
+  if (struck) { onAttack('a', struck); a.buffs = a.buffs.filter((b) => b.count !== 0); }
+  // 다른 아군이 보구를 쓰면 소모한 NP에 비례해 NP가 차는 상태(솔로몬 2스): 소모 NP(%) × 레벨별 비율, 1% 미만은 버린다.
+  // 이번 턴의 카드는 이미 골랐으므로 이렇게 찬 NP는 다음 턴부터 쓸 수 있다(보구 준비 여부는 쏘기 전에 가려 둔다).
+  for (const x of s.actors) {
+    if (x === a) continue;
+    for (const b of x.buffs) {
+      if (b.t !== 'npEcho' || !b.d.at || (b.d.co?.length && !b.d.co.some((t) => actorTraits(a).includes(t)))) continue;
+      const rate = svAt(b.d.at.fn[0], b.val - 1).Value ?? 0;
+      x.gauge = Math.min(npCap(x), x.gauge + Math.floor((spent * rate) / 100000) * 100);
+    }
+  }
   log?.nps.push(entry);
   if (log) (log.ops ??= []).push(['n', slot(a), chain]);
   // 보구 효과로 얻은 스타는 다음 턴에 쓸 수 있다
@@ -662,8 +738,13 @@ function chargeFor(r: SkillRef, target: Actor, s?: State): number {
   }
   return sum;
 }
+/** 매턴 다른 아군의 NP를 흡수하는 상태를 거는 스킬인가 */
+const drains = (r: SkillRef) => skillFns(r).some((f) => f.b?.some((b) => b.t === 'turnEnd' && b.at?.fn.some((g) => g.t === 'absorbNp')));
 const BUFFLIKE = new Set(['shortenSkill', 'addFieldChangeToField']);
-const hasBuff = (r: SkillRef) => skillFns(r).some((f) => f.b || BUFFLIKE.has(f.t));
+// 매턴 스타 획득만 거는 효과는 버프로 치지 않는다(NP 충전이 함께 있는 스킬을 버프용으로 미리 써 버리거나, 보구를 지원 보구로 잘못 가리지 않도록)
+const INERT = new Set(['regainStar', 'addMaxhp', 'overwriteClassRelation', 'overwriteBattleclass']);
+const buffy = (f: Fn) => !!f.b && (!f.b.length || f.b.some((b) => !INERT.has(b.t)));
+const hasBuff = (r: SkillRef) => skillFns(r).some((f) => buffy(f) || BUFFLIKE.has(f.t));
 const CHARGE = new Set(['gainNp', 'gainNpBuffIndividualSum', 'gainNpIndividualSum', 'gainNpTargetSum', 'gainMultiplyNp', 'absorbNp']);
 const shortens = (r: SkillRef) => skillFns(r).some((f) => f.t === 'shortenSkill');
 const hasCharge = (r: SkillRef) => skillFns(r).some((f) => CHARGE.has(f.t));
@@ -671,12 +752,14 @@ const hasCharge = (r: SkillRef) => skillFns(r).some((f) => CHARGE.has(f.t));
 // 보구 대미지·NP 회수에 영향을 주는 버프(아군에게 거는 것 / 적에게 거는 것)와 조건 없이 의미가 있는 버프
 const ATT_BUFF = new Set(['upDamageIndividuality', 'upCommandall', 'downCommandall', 'upAtk', 'downAtk', 'upDamage', 'upNpdamage', 'downNpdamage', 'upDropnp', 'downDropnp', 'addDamage']);
 const DEF_BUFF = new Set(['downDefence', 'upDefence', 'downDefenceNpdamage', 'upDefenceNpdamage', 'subSelfdamage', 'addSelfdamage', 'downDefencecommandall', 'addIndividuality', 'invincible', 'avoidance']);
-const ANY_BUFF = new Set(['upDamageIndividualityActiveonly', 'buffRate', 'upChagetd', 'pierceDefence', 'addIndividuality', 'fieldIndividuality', 'regainNp', 'turnEnd']);
+const ANY_BUFF = new Set(['upDamageIndividualityActiveonly', 'buffRate', 'upChagetd', 'pierceDefence', 'addIndividuality', 'fieldIndividuality', 'regainNp', 'turnEnd', 'onAtk', 'turnStart', 'npEcho']);
 const STATE_FN = new Set(['damageNpIndividualSum', 'damageNpStateIndividualFix', 'gainNpBuffIndividualSum', 'gainNpIndividualSum', 'gainNpTargetSum']);
 
 // 편성마다 다시 훑지 않도록 서번트·마술예장·퀘스트별로 한 번만 계산해 둔다
 interface Flags { stateful: boolean; dyn: boolean; evasive: boolean; chancy: boolean }
-const flagsOf = (fns: Fn[]): Flags => {
+const flagsOf = (top: Fn[]): Flags => {
+  // 공격 시 발동 효과 안의 효과도 함께 본다
+  const fns = top.flatMap((f) => [f, ...(f.b ?? []).flatMap((b) => [...(b.at?.fn ?? []), ...(b.dl?.fn ?? [])])]);
   const buffs = fns.flatMap((f) => f.b ?? []);
   return {
     stateful: fns.some((f) => STATE_FN.has(f.t)) || buffs.some((b) => b.t === 'upDamageIndividualityActiveonly'),
@@ -741,6 +824,13 @@ function buffFits(s: State, d: BuffDef, a: Actor): boolean {
  */
 function useful(s: State, r: SkillRef, target: Actor): boolean {
   if (blocksNp(r, target, s)) return false;
+  // 매턴 다른 아군의 NP를 흡수하는 스킬(아무르 1스)은 쓰는 쪽이 보구를 쏠 딜러일 때만 쓴다(다른 딜러의 NP를 깎는다)
+  if (r.a !== target && drains(r)) return false;
+  // 대상과 같은 클래스가 되는 스킬(카즈라드롭 3스)은 딜러 자신의 상성이 지금 필드의 적에게 나빠지면 쓰지 않는다
+  if (r.a === target && skillFns(r).some((f) => f.tg === 'self' && f.b?.some((b) => b.t === 'overwriteBattleclass'))) {
+    const to = pickEnemy(s)?.def.cls, rel = s.rel.classRelation;
+    if (to && alive(s).some((e) => (rel[to]?.[e.def.cls] ?? 1000) < (rel[r.a.cfg.svt.cls]?.[e.def.cls] ?? 1000))) return false;
+  }
   if (s.ctx.stateful) return true;
   const lv = skillLvOf(r) - 1;
   for (const fn of skillFns(r)) {
@@ -757,7 +847,7 @@ function useful(s: State, r: SkillRef, target: Actor): boolean {
     if (chance || g < 0) rec = rec.filter((a) => (rate ?? 1000) + g + receiveRate(a, fn) >= 1000);
     if (!rec.length) continue;
     for (const d of fn.b) {
-      if (ANY_BUFF.has(d.t)) return true;
+      if (ANY_BUFF.has(d.t) || (d.t === 'delay' && d.dl?.fx === 'fn')) return true;
       if (d.t === 'upGrantstate' || d.t === 'downTolerance') { if (s.ctx.chancy) return true; continue; }
       if (d.t === 'pierceInvincible' || d.t === 'breakAvoidance') { if (s.ctx.evasive && rec.some((a) => a.cfg.svt.np?.dmg)) return true; continue; }
       if (ATT_BUFF.has(d.t) && rec.some((a) => buffFits(s, d, a))) return true;
@@ -980,7 +1070,7 @@ const needsCache = new WeakMap<Skill, number[]>(), givesCache = new WeakMap<Skil
 /** 확률로 걸리는 버프가 있는 스킬인가 */
 function hasChance(sk: Skill): boolean {
   let v = chanceCache.get(sk);
-  if (v === undefined) chanceCache.set(sk, (v = sk.fn.some((f) => !!f.b && (pickLv(f.sv, 9).Rate ?? 1000) < 1000)));
+  if (v === undefined) chanceCache.set(sk, (v = sk.fn.some((f) => buffy(f) && (pickLv(f.sv, 9).Rate ?? 1000) < 1000)));
   return v;
 }
 /** 이 스킬의 효과가 대상에게 요구하는 특성·상태(개수를 세는 효과의 목록은 조건이 아니다) */
@@ -1022,7 +1112,7 @@ function playTurn(s: State, mode: SimMode, log: TurnLog) {
       for (const r of order(buffSkills(s, ready), ready)) {
         if (wouldClear(s)) break;
         // 쿨타임 단축은 줄일 쿨타임이 있을 때만 쓴다
-        if (shortens(r) && !skillFns(r).some((f) => f.b || f.t !== 'shortenSkill') && !ready.cd.some((c) => c > 0) && !s.actors.some((a) => a !== ready && a.cd.some((c) => c > 0))) continue;
+        if (shortens(r) && !skillFns(r).some((f) => buffy(f) || f.t !== 'shortenSkill') && !ready.cd.some((c) => c > 0) && !s.actors.some((a) => a !== ready && a.cd.some((c) => c > 0))) continue;
         if (blocksNp(r, ready, s)) continue;
         useSkill(s, r, ready, log);
       }
@@ -1032,9 +1122,28 @@ function playTurn(s: State, mode: SimMode, log: TurnLog) {
   npPhase(s, log);
 }
 
+/** 발동 효과 묶음을 보유자 a가 쓴 것으로 적용한다(앞 효과의 성공·실패 조건을 함께 판정한다) */
+function runFns(s: State, a: Actor, fns: Fn[], lvIdx: number) {
+  const done: boolean[] = [];
+  fns.forEach((g, gi) => { if (!gated(g, done)) done[gi] = applyFn(s, a, g, lvIdx, a); });
+}
 function endTurn(s: State, log?: TurnLog): boolean {
   const dying: Actor[] = [];
   if (s.master) s.master.cd = s.master.cd.map((c) => Math.max(0, c - 1));
+  // 턴 종료 시 발동하는 이득(아군 전체 NP 충전, 보구 위력 UP 등). 이때 걸린 버프도 아래에서 이번 턴분의 지속이 줄어든다(불리한 쪽).
+  // 턴 종료 때 얻는 스타(발동 효과, 매턴 스타 획득 상태)는 다음 턴으로 넘어간다.
+  const starsNow = s.stars;
+  for (const a of s.actors.slice()) for (const b of a.buffs.slice()) {
+    if (b.t === 'turnEnd' && b.d.at) { if (!b.d.at.hp || !s.enemyActed) runFns(s, a, b.d.at.fn, b.val - 1); }
+    else if (b.t === 'regainStar' && b.val > 0) s.stars += b.val;
+  }
+  s.starsNext += s.stars - starsNow;
+  s.stars = starsNow;
+  s.enemyActed = true;
+  // 매턴 커지는 버프(마왕 노부나가 1스, 앙리 마유 3스, 차차 3스): 턴이 지날 때마다 ParamAdd만큼, ParamMax까지
+  const grow = (b: Buff) => { if (b.p?.ParamAdd) b.val = Math.min(b.p.ParamMax ?? Infinity, b.val + b.p.ParamAdd); };
+  for (const a of s.actors) a.buffs.forEach(grow);
+  for (const e of s.field) e.buffs.forEach(grow);
   for (const a of s.actors) {
     if (!a.fired && s.cardNp) a.gauge = Math.min(npCap(a), a.gauge + s.cardNp);
     a.fired = false;
@@ -1059,6 +1168,8 @@ function endTurn(s: State, log?: TurnLog): boolean {
     a.buffs = a.buffs.filter((b) => b.turn !== 0 && b.count !== 0);
     for (const b of due) {
       if (b.d.dl!.fx === 'die') { if (!dying.includes(a)) dying.push(a); }
+      // 지연 발동 이득: 이때 걸린 버프는 다음 턴부터 센다
+      else if (b.d.dl!.fx === 'fn') runFns(s, a, b.d.dl!.fn ?? [], b.val - 1);
       else if (!warded(a, b.d.dl!)) a.buffs.push({ t: 'stun', val: 0, turn: b.d.dl!.turn ?? 1, count: -1, d: { t: 'stun', v: b.d.dl!.v, fc: b.d.dl!.fc } });
     }
     a.cd = a.cd.map((c) => Math.max(0, c - 1));
@@ -1080,6 +1191,11 @@ function endTurn(s: State, log?: TurnLog): boolean {
     s.wave++;
     if (s.wave >= s.quest.waves.length) return true;
     loadWave(s);
+  }
+  // 턴 개시 시 발동하는 효과: 다음 턴의 필드가 정해진 뒤에 건다(횟수제)
+  for (const a of s.actors.slice()) {
+    for (const b of a.buffs.slice()) if (b.t === 'turnStart' && b.d.at && b.count !== 0) { runFns(s, a, b.d.at.fn, b.val - 1); if (b.count > 0) b.count--; }
+    a.buffs = a.buffs.filter((b) => b.count !== 0);
   }
   return false;
 }
@@ -1154,7 +1270,7 @@ export function simulate(front: ActorCfg[], quest: QuestData, rel: Rel, opt: Sim
 /** 보구를 쓸 수 있는 서번트. 대미지가 없는 보구는 효과가 하나라도 있을 때만. */
 const hasUsableNp = (a: Actor) => !a.disabled && !!a.cfg.svt.np && (a.cfg.svt.np.dmg || a.cfg.svt.np.fn.length > 0);
 /** 보구에 다른 아군을 돕는 효과(아군 버프·NP 충전, 적 디버프)가 있는가 */
-const aidsOthers = (a: Actor) => a.cfg.svt.np!.fn.some((f) => !f.t.startsWith('damageNp') && f.tg !== 'self' && (!!f.b || f.t === 'gainNp'));
+const aidsOthers = (a: Actor) => a.cfg.svt.np!.fn.some((f) => !f.t.startsWith('damageNp') && f.tg !== 'self' && (buffy(f) || f.t === 'gainNp'));
 /**
  * 같은 턴에 쏘는 보구의 순서: 대미지 없는 보구(버프·디버프) → 대미지 보구.
  * 대미지 보구끼리는 뒤따르는 보구를 돕는 쪽과 약한 쪽을 먼저, 주 딜러를 뒤에 둔다(뒤일수록 오버차지가 오른다).
@@ -1227,7 +1343,7 @@ function playPlan(s: State, idx: number[], charge: number[], eager: boolean, all
     if (target && plan.every((a) => a.gauge >= 10000 && !npBlocked(a))) {
       for (const r of skillOrder(s, buffSkills(s, target), target)) {
         if (!allIn && planClears(s, idx)) { if (note) note.spared = true; break; }
-        if (shortens(r) && !skillFns(r).some((f) => f.b || f.t !== 'shortenSkill') && !target.cd.some((c) => c > 0) && !s.actors.some((a) => a !== target && a.cd.some((c) => c > 0))) continue;
+        if (shortens(r) && !skillFns(r).some((f) => buffy(f) || f.t !== 'shortenSkill') && !target.cd.some((c) => c > 0) && !s.actors.some((a) => a !== target && a.cd.some((c) => c > 0))) continue;
         useSkill(s, r, target, log);
       }
     }
@@ -1462,6 +1578,13 @@ function npSupplyBy(front: ActorCfg[], q: { td3: number; td1: number }, T: numbe
     for (const d of fn.b ?? []) {
       if (d.t === 'regainNp') give(fn.tg, user, v * Math.max(0, T - 1) * uses);
       else if (d.t === 'turnEnd') { for (const fx of d.te ?? []) if (fx.t === 'gainNp') give(fn.tg, user, (fx.v ?? 0) * Math.max(0, T - 1) * uses); }
+      // 공격 시 NP 획득: 넉넉하게 매 턴 한 번씩 발동하는 것으로 본다
+      else if (d.t === 'onAtk') { for (const g of d.at?.fn ?? []) if (g.t === 'gainNp' && g.tg !== 'enemy') give(g.tg, user, maxValue(g, 9) * T * uses); }
+      // 매턴 발동하는 NP 충전: 보유자 자신에게 오는 것은 그 버프를 받은 쪽, 그 밖에는 효과의 대상에게 준다
+      // 상한을 잡을 수 없는 것: 다른 아군의 보구에 비례하는 충전, 매턴 흡수
+      if (d.t === 'npEcho' || d.at?.fn.some((g) => WILD_CHARGE.has(g.t))) wild = true;
+      if (d.t === 'delay' && d.dl?.fn) { for (const g of d.dl.fn) if (g.t === 'gainNp') give(g.tg === 'self' ? fn.tg : g.tg, user, maxValue(g, 9) * uses); }
+      if ((d.t === 'turnEnd' || d.t === 'turnStart') && d.at) { for (const g of d.at.fn) if (g.t === 'gainNp') give(g.tg === 'self' ? fn.tg : g.tg, user, maxValue(g, 9) * Math.max(0, T - 1) * uses); }
       else if (d.t === 'upCommandall') cardBuffs.push({ v: (v / 1000) * uses, cs: d.cs, self: fn.tg === 'self' ? user : null });
       else if (d.t === 'downDefencecommandall') cardBuffs.push({ v: (v / 1000) * uses, self: null });
       else if (d.t === 'upDropnp') gainBuffs.push({ v: (v / 1000) * uses, self: fn.tg === 'self' ? user : null });

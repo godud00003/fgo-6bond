@@ -81,9 +81,13 @@ export function triggerSkillIds(rawServants) {
   const need = new Set();
   for (const s of rawServants) {
     for (const k of [...s.skills, ...s.noblePhantasms]) for (const f of k.functions) {
-      if ((f.buffs || []).some((b) => b.type === 'selfturnendFunction') && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
+      if ((f.buffs || []).some((b) => b.type === 'selfturnendFunction' || b.type === 'selfturnstartFunction') && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
+      // 다른 아군이 보구를 쓴 뒤 발동하는 효과(솔로몬 2스)
+      if (f.funcTargetTeam !== 'enemy' && (f.buffs || []).some((b) => b.type === 'treasureDevicePostAfterFunction') && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
       // 보구로 공격한 뒤 발동하는 효과(수영복 클로에의 [원고 완성] 부여)
       if (f.funcTargetTeam !== 'enemy' && (f.buffs || []).some(afterNpBuff) && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
+      // 공격할 때 발동하는 효과(보구 공격에도 발동한다)
+      if (f.funcTargetTeam !== 'enemy' && f.funcTargetType === 'self' && (f.buffs || []).some((b) => b.type === 'attackAfterFunction' || b.type === 'attackBeforeFunction') && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
       // 몇 턴 뒤 발동하는 효과(자신의 스턴·즉사 같은 디메리트)
       if (f.funcTargetTeam !== 'enemy' && !/^enemy/.test(f.funcTargetType) && (f.buffs || []).some((b) => b.type === 'delayFunction') && f.svals?.[0]?.Value) need.add(f.svals[0].Value);
     }
@@ -123,6 +127,13 @@ export function makeCompact(triggerSkills) {
     'upAtk', 'downAtk', 'upCommandall', 'downCommandall', 'upNpdamage', 'downNpdamage', 'upDamage',
     'upDropnp', 'downDropnp', 'downDefence', 'upDefence', 'downDefencecommandall', 'regainNp',
     'addDamage', 'buffRate', 'pierceInvincible',
+    // 매턴 스타 획득: 턴이 끝날 때 얻어 다음 턴에 쓴다(스타가 필요한 보구·스킬의 판정용)
+    'regainStar',
+    // 최대 HP UP: 그 자체는 계산하지 않고, 이 상태의 수에 비례하는 효과(킹프로테아의 [증식], 하베트롯 3스)를 세는 데만 쓴다.
+    // 자기 스킬·보구가 세지 않는 서번트의 것은 변환 끝에서 뺀다.
+    'addMaxhp',
+    // 클래스 상성 변경: 공격하는 쪽의 상성을 덮어쓰는 것(세미라미스 2스, 카마 3스 등)과 대상과 같은 클래스가 되는 것(카즈라드롭 3스)
+    'overwriteClassRelation', 'overwriteBattleclass',
     // 근성: 대미지와는 무관하지만 '[근성] 상태인 아군'을 조건으로 하는 효과(테스카틀리포카 1스)가 있어 상태로 남긴다
     'guts',
     // 강화 성공률 UP: 확률로 걸리는 버프(황제특권 등)를 확정으로 만든다
@@ -140,7 +151,10 @@ export function makeCompact(triggerSkills) {
     'gainNpBuffIndividualSum', 'gainNpIndividualSum', 'gainNpTargetSum', 'gainMultiplyNp', 'addFieldChangeToField',
   ]);
   // 적에게 걸리는 버프 중 계산에 넣는 것: 무적(오베론 보구의 단점 — 같은 턴의 뒤따르는 공격이 막힌다)
-  const ENEMY_BUFFS = new Set(['invincible']);
+  // 독·화상·저주(reduceHp)는 대미지는 계산하지 않고, 그 상태를 조건으로 하는 특공(상태 특공, 상태 수 비례 특공)의 판정에만 쓴다
+  const ENEMY_BUFFS = new Set(['invincible', 'reduceHp']);
+  // 공격 시 발동 효과의 카드 조건 중 보구 공격에 해당할 수 있는 것(Arts·Buster·Quick·보구)
+  const NP_CARDS = new Set([4001, 4002, 4003, 4007]);
 
   /** 턴 종료 효과를 시뮬레이터용으로 줄인다: NP 증감, 강화 해제, 행동 불능(영구수면) */
   function turnEndFx(id) {
@@ -150,7 +164,8 @@ export function makeCompact(triggerSkills) {
     for (const f of skill.functions || []) {
       if (f.funcTargetTeam === 'enemy') continue;
       const sv = f.svals?.[0] || {};
-      if (f.funcType === 'lossNp' || f.funcType === 'gainNp') out.push({ t: f.funcType, v: sv.Value || 0 });
+      // NP 획득은 turnFx가 옮긴다(대상과 레벨별 수치가 필요하다)
+      if (f.funcType === 'lossNp') out.push({ t: f.funcType, v: sv.Value || 0 });
       else if (f.funcType === 'subState' && !out.some((x) => x.t === 'clear')) out.push({ t: 'clear' });
       else if ((f.buffs || []).some((b) => b.type === 'donotAct') && sv.Turn === -1) out.push({ t: 'disable' });
     }
@@ -168,6 +183,40 @@ export function makeCompact(triggerSkills) {
     }
     return null;
   }
+  /**
+   * 공격할 때 발동하는 효과(attackBeforeFunction / attackAfterFunction)가 가리키는 스킬의 효과 중 계산에 넣는 것:
+   * 자신·아군의 NP 충전·스타·버프와, 공격 대상에게 거는 약화(방어력 DOWN, 독·화상·저주).
+   * 앞 효과의 성공을 조건으로 하는 효과(약화 해제 성공 시 NP 획득 등)는 앞 효과가 계산에 없으면 빠진다.
+   */
+  /**
+   * 매턴 발동하는 효과(턴 종료 시 / 턴 개시 시)가 가리키는 스킬의 효과 중 이득: 아군의 NP 충전·버프, 적 전체에 거는 약화.
+   * 스타 획득은 다음 턴으로 넘어간다. HP 조건(토네리코 2스: 아군 HP가 가득일 때)은 피해를 받지 않는다고 보므로 만족한 것으로 둔다.
+   * 다른 아군의 NP를 흡수하는 것(아무르 1스)도 옮긴다. NP 감소·행동 불능은 turnEndFx가 옮긴다.
+   */
+  const TURN_FN = new Set(['gainNp', 'gainStar', 'gainNpFromTargets', 'addState', 'addStateShort']);
+  // 지연 발동으로 옮길 만한 이득(보구 대미지·NP 회수에 걸리는 것)
+  const GAIN_BUFF = new Set(['upAtk', 'upCommandall', 'upNpdamage', 'upDamage', 'upDropnp', 'upChagetd', 'upDamageIndividuality', 'upDamageIndividualityActiveonly', 'regainNp', 'downDefence', 'downDefencecommandall']);
+  const TURN_TG = new Set(['self', 'ptAll', 'ptFull', 'ptOther', 'ptOtherFull', 'enemyAll']);
+  function turnFx(id) {
+    const raw = triggerSkills?.[id]?.functions;
+    if (!raw) return [];
+    const fns = raw.map((g, i) => (TURN_FN.has(g.funcType) && TURN_TG.has(g.funcTargetType) ? compactFn(g, 10, false, i + 1) : null)).filter(Boolean);
+    return resolveFns(raw, fns.filter(trigOk));
+  }
+  /** 아군의 HP가 조건인 발동 효과(토네리코 2스: 아군 전체의 HP가 100%일 때). HP는 계산하지 않으므로 적이 한 번도 행동하지 않은 첫 턴에만 인정한다. */
+  const hpGated = (id) => (triggerSkills?.[id]?.functions || []).some((g) => g.svals?.[0]?.TriggeredTargetHpRateRange !== undefined);
+  // 발동 효과 안의 효과 중 옮기는 것: 아군 쪽은 계산에 넣는 버프, 적 쪽은 받는 대미지에 영향을 주는 약화와 독·화상·저주뿐이다.
+  // 발동 효과가 다시 발동 효과를 거는 것(지연·턴 종료 등)은 옮기지 않는다.
+  const FOE_DEBUFF = new Set(['downDefence', 'downDefencecommandall', 'reduceHp']);
+  const trigOk = (g) => !g.b || g.b.every((b) => (/^enemy/.test(g.tg) ? FOE_DEBUFF.has(b.t) : BUFFS.has(b.t)));
+  const ATK_FN = new Set(['gainNp', 'gainStar', 'addState', 'addStateShort']);
+  const ATK_TG = new Set(['self', 'ptAll', 'ptFull', 'enemy']);
+  function attackFx(id) {
+    const raw = triggerSkills?.[id]?.functions;
+    if (!raw) return [];
+    const fns = raw.map((g, i) => (ATK_FN.has(g.funcType) && ATK_TG.has(g.funcTargetType) ? compactFn(g, 10, false, i + 1) : null)).filter(Boolean);
+    return resolveFns(raw, fns.filter(trigOk));
+  }
   /** 지연 발동 효과 중 보유자 자신에게 오는 디메리트: 스턴·수면(행동 불능), 즉사. 근성이 함께 걸리는 즉사는 살아남으므로 뺀다. */
   function delayFx(id) {
     const fns = triggerSkills?.[id]?.functions || [];
@@ -180,6 +229,9 @@ export function makeCompact(triggerSkills) {
       return o;
     }
     if (self.some((f) => f.funcType === 'forceInstantDeath') && !self.some((f) => (f.buffs || []).some((b) => b.type === 'guts'))) return { fx: 'die' };
+    // 디메리트가 아닌 지연 발동: 몇 턴 뒤에 오는 이득(이슈타르 3스·수영복 알트리아 1스의 공격력 UP, 살로메 3스의 아군 전체 NP)
+    const fn = hpGated(id) ? [] : turnFx(id).filter((g) => g.t === 'gainNp' || (g.b || []).some((b) => GAIN_BUFF.has(b.t)));
+    if (fn.length) return { fx: 'fn', fn };
     return null;
   }
   // 아군에게 걸리는 행동 제한(스킬·보구의 디메리트): 스턴, 보구 봉인, 스킬 봉인
@@ -192,11 +244,20 @@ export function makeCompact(triggerSkills) {
     'damageNp', 'damageNpIndividual', 'damageNpPierce', 'damageNpIndividualSum', 'damageNpStateIndividualFix',
     'damageNpHpratioLow', 'damageNpRare', 'damageNpAndOrCheckIndividuality', 'damageNpBattlePointPhase',
   ]);
-  const SV_KEYS = ['Rate', 'Turn', 'Count', 'Value', 'Value2', 'Correction', 'Target', 'TargetRarityList', 'TargetList', 'ParamAddMaxCount', 'AndCheckIndividualityList', 'FieldIndividuality', 'MultipleGainStar'];
+  const SV_KEYS = ['Rate', 'Turn', 'Count', 'Value', 'Value2', 'Correction', 'Target', 'TargetRarityList', 'TargetList', 'ParamAddMaxCount', 'AndCheckIndividualityList', 'FieldIndividuality', 'MultipleGainStar',
+    // 수치가 다른 값에 비례하는 버프: 매턴 커지는 것(ParamAdd·ParamMax), 대상·자신의 상태 수에 비례하는 것(ParamAddValue…), 같은 상태의 중첩 한도
+    'ParamAdd', 'ParamMax', 'ParamAddValue', 'ParamAddMaxValue', 'ParamAddOpIndividuality', 'ParamAddSelfIndividuality', 'SameBuffLimitNum', 'SameBuffLimitTargetIndividuality'];
 
   function pickSv(sv) {
     const o = {};
     for (const k of SV_KEYS) if (sv[k] !== undefined) o[k] = sv[k];
+    // 필드에 있는 대상 수에 비례(존 왕 보구: 적·아군 전체 32, 하베트롯 보구: 적 전체 6). 특성 조합(AND 묶음의 OR)이 전부 양수일 때만 옮긴다.
+    const tt = sv.ParamAddIndividualityTargetType;
+    if (sv.ParamAddValue !== undefined && (tt === 32 || tt === 6)) {
+      const pos = (l) => Array.isArray(l) && l.length > 0 && l.every((g) => Array.isArray(g) && g.length > 0 && g.every((x) => x > 0));
+      const s = tt === 32 ? sv.ParamAddSelfIndividualityAndCheck : undefined, op = sv.ParamAddOpIndividualityAndCheck;
+      if ((s === undefined || pos(s)) && pos(op)) o.ParamAddField = { ...(s ? { s } : {}), o: op };
+    }
     return o;
   }
 
@@ -270,9 +331,24 @@ export function makeCompact(triggerSkills) {
       // HP가 일정 이하일 때만 켜지는 버프는 뺀다(시뮬레이터는 피해를 받지 않는다고 본다)
       const toEnemy = /^enemy/.test(f.funcTargetType);
       const turnEnd = f.buffs.filter((b) => b.type === 'selfturnendFunction' && !toEnemy)
-        .map(() => ({ t: 'turnEnd', te: turnEndFx(f.svals[0]?.Value) })).filter((b) => b.te.length);
+        .map(() => { const fn = turnFx(f.svals[0]?.Value); return { t: 'turnEnd', te: turnEndFx(f.svals[0]?.Value), ...(fn.length ? { at: { w: 'e', fn, ...(hpGated(f.svals[0]?.Value) ? { hp: 1 } : {}) } } : {}) }; }).filter((b) => b.te.length || b.at);
+      // 턴 개시 시 발동하는 효과(카즈라드롭 1스: 2회에 걸쳐 적 전체 Quick 내성 DOWN)
+      if (!toEnemy && (f.svals[0]?.Rate ?? 0) >= 1000) for (const b of f.buffs) if (b.type === 'selfturnstartFunction') { const fn = hpGated(f.svals[0]?.Value) ? [] : turnFx(f.svals[0]?.Value); if (fn.length) turnEnd.push({ t: 'turnStart', at: { w: 's', fn } }); }
       buffs = f.buffs.filter((b) => (BUFFS.has(b.type) || (toEnemy && ENEMY_BUFFS.has(b.type))) && b.script?.HP_LOWER === undefined).map((b) => {
         const o = { t: b.type };
+        if (b.type === 'overwriteClassRelation') {
+          // 공격할 때의 상성(atkSide)만 옮긴다: 공격 쪽 클래스 → 상대 클래스 → [배율, f 무조건·m 원래 상성이 더 클 때만·l 더 작을 때만]. 맞을 때의 상성(defSide)은 계산과 무관하다.
+          if (toEnemy) return null;
+          const cr = {};
+          for (const [atk, row] of Object.entries(b.script?.relationId?.atkSide || {})) for (const [def, cell] of Object.entries(row || {})) {
+            if (cell?.damageRate === undefined) continue;
+            (cr[atk] = cr[atk] || {})[def] = [cell.damageRate, cell.type === 'overwriteForce' ? 'f' : cell.type === 'overwriteMoreThanTarget' ? 'm' : 'l'];
+          }
+          if (!Object.keys(cr).length) return null;
+          o.cr = cr;
+        }
+        // 클래스 변경은 '적 단일 대상과 같은 클래스'인 것만 옮긴다
+        if (b.type === 'overwriteBattleclass' && (toEnemy || f.funcTargetType !== 'self' || f.svals[0]?.TargetEnemyClass !== 1)) return null;
         // 보유자가 특정 특성(또는 필드 특성)을 가질 때만 켜지는 버프
         const need = [b.script?.INDIVIDUALITIE, ...(b.script?.INDIVIDUALITIE_OR || [])].filter(Boolean);
         // 근성의 INDIVIDUALITIE는 반대 뜻이다(근성 봉인 상태면 발동하지 않는다): 조건으로 옮기지 않는다
@@ -306,7 +382,23 @@ export function makeCompact(triggerSkills) {
         else if (b.type === 'donotActCommandtype' && b.ckSelfIndv?.length) buffs.push({ t: 'sealCard', cs: ids(b.ckSelfIndv), v: ids(b.vals), ...(f.svals[0]?.ForceAddState ? { fc: 1 } : {}) });
         else if (b.type === 'delayFunction') { const dl = delayFx(f.svals[0]?.Value); if (dl) buffs.push({ t: 'delay', dl }); }
       }
+      // 다른 아군이 보구를 쓰면 그때 소모한 NP에 비례해 자신의 NP가 차는 상태(솔로몬 2스: 캐스터 클래스의 아군). co는 보구를 쓴 쪽의 조건이다.
+      if (!toEnemy && f.funcTargetType === 'self' && (f.svals[0]?.Rate ?? 0) >= 1000) for (const b of f.buffs) {
+        if (b.type !== 'treasureDevicePostAfterFunction' || (b.ckOpIndv || []).some((t) => t.negative)) continue;
+        const g = (triggerSkills?.[f.svals[0]?.Value]?.functions || []).find((x) => x.funcType === 'gainNpFromOtherUsedNpValue' && x.funcTargetType === 'self' && x.funcTargetTeam !== 'enemy');
+        if (g) buffs.push({ t: 'npEcho', at: { w: 'u', fn: [{ t: 'gainNp', tg: 'self', sv: g.svals.map((x) => ({ Rate: x.Rate, Value: x.Value })) }] }, ...(b.ckOpIndv?.length ? { co: ids(b.ckOpIndv) } : {}) });
+      }
       if (!toEnemy) for (const b of f.buffs) if (afterNpBuff(b)) { const an = afterNpFx(f.svals[0]?.Value); if (an) buffs.push({ t: 'afterNp', an }); }
+      // 공격할 때 발동하는 효과(대미지 전 b / 후 a): 보구 공격에도 발동한다. 카드 조건(cs)은 보구의 카드 종류로 판정한다.
+      // 상대의 상태를 조건으로 하는 것(화상 상태인 적을 공격할 때 등)과 확률로 걸리는 것은 옮기지 않는다.
+      if (!toEnemy && f.funcTargetType === 'self' && (f.svals[0]?.Rate ?? 0) >= 1000) for (const b of f.buffs) {
+        const w = b.type === 'attackAfterFunction' ? 'a' : b.type === 'attackBeforeFunction' ? 'b' : '';
+        if (!w || b.ckOpIndv?.length || (b.ckSelfIndv || []).some((t) => t.negative)) continue;
+        if (b.ckSelfIndv?.length && !b.ckSelfIndv.some((t) => NP_CARDS.has(t.id))) continue;
+        if (afterNpBuff(b) && afterNpFx(f.svals[0]?.Value)) continue; // 표식 부여는 위에서 afterNp로 옮겼다
+        const fn = attackFx(f.svals[0]?.Value);
+        if (fn.length) buffs.push({ t: 'onAtk', at: { w, fn }, ...(b.ckSelfIndv?.length ? { cs: ids(b.ckSelfIndv) } : {}) });
+      }
       // 확률로만 발동하는 상태(UseRate): 발동하지 않는 것으로 본다. 근성은 상태가 걸려 있는지만 쓰므로 남긴다.
       if (lowUse) buffs = buffs.filter((b) => b.t === 'guts');
       if (!buffs.length) return null;
@@ -357,13 +449,16 @@ export function makeCompact(triggerSkills) {
   }
 
   /** 선택형 스킬은 계산에 가장 도움이 되는 선택지 하나만 남긴다(보구 위력 > 공격력 > 카드 성능 > NP 충전 순으로 수치가 큰 쪽) */
-  function pickSelection(fns) {
+  function pickSelection(fns, npCard = 0) {
     const groups = new Map();
     for (const f of fns) if (f._sel !== undefined) groups.set(f._sel, [...(groups.get(f._sel) || []), f]);
     if (!groups.size) return fns;
     const last = (f) => (Array.isArray(f.sv) ? f.sv[f.sv.length - 1] : f.sv).Value || 0;
     const score = (list) => Math.max(0, ...list.map((f) => {
       if (f.t === 'gainNp') return last(f) / 10;
+      // 지연 발동 이득(시즈키 소주로 3스: 고른 카드의 성능 UP): 보구의 카드 종류에 걸리는 선택지를 고른다
+      const late = (f.b || []).flatMap((b) => b.dl?.fn || []);
+      if (late.length) return late.some((g) => (g.b || []).some((b) => b.t === 'upCommandall' && npCard && b.cs?.includes(npCard))) ? 1 : 0;
       const kinds = (f.b || []).map((b) => b.t);
       if (kinds.includes('upNpdamage')) return last(f) * 1.1;
       if (kinds.includes('upAtk') || kinds.includes('upDamage')) return last(f);
@@ -378,7 +473,7 @@ export function makeCompact(triggerSkills) {
   /** 스킬 1개를 앱용으로 변환한다. 선쿨타임·사용 조건을 함께 옮긴다. */
   /** 지연 발동으로 자신을 후열로 물리는 효과의 스킬 id */
   const RETREAT_SKILL = new Set([970409]);
-  function compactSkill(k, levels) {
+  function compactSkill(k, levels, npCard = 0) {
     const sc = k.script || {};
     // 스타 수·낮은 HP를 요구하는 스킬은 조건을 계산할 수 없으므로 쓰지 않는 것으로 본다
     // 쓰면 턴 종료 시 자신이 후열로 물러나는 스킬(수영복 클로에 2스)도 쓰지 않는다: 물러나는 것을 계산하지 않는다
@@ -391,7 +486,7 @@ export function makeCompact(triggerSkills) {
     const starSel = new Map();
     (sc.SelectAddInfo?.[0]?.btn || []).forEach((b, i) => { const c = (b.conds || []).find((x) => x.cond === 'STAR_HIGHER'); if (c) starSel.set(i, c.value); });
     const tag = (f) => (f && starSel.has(f._sel) ? { ...f, st: starSel.get(f._sel) } : f);
-    const o = { name: k.name, cd: k.coolDown, fn: blocked ? [] : pickSelection(k.functions.map((f, i) => tag(compactFn(f, levels, false, i + 1))).filter(Boolean)) };
+    const o = { name: k.name, cd: k.coolDown, fn: blocked ? [] : pickSelection(k.functions.map((f, i) => tag(compactFn(f, levels, false, i + 1))).filter(Boolean), npCard) };
     // 세어서 쓴 상태만 해제한다: 그 밖의 해제(약화 해제 등)는 계산과 무관하다
     const counted = new Set(o.fn.filter((f) => f.t === 'gainNpBuffIndividualSum').flatMap((f) => f.tv || []));
     o.fn = resolveFns(k.functions, o.fn.filter((f) => f.t !== 'subState' || f.cl || f.tv.some((t) => counted.has(t))));
@@ -412,7 +507,7 @@ export function makeCompact(triggerSkills) {
     // 즉사는 그 뒤에 공격이 이어질 때만 남긴다(공격 뒤의 즉사는 NP 회수와 무관하다)
     let fn = resolveFns(n.functions, all.filter((f, i) => f.t !== 'instantDeath' || all.slice(i + 1).some((x) => DAMAGE.has(x.t))));
     // 디메리트만 남은 보구는 효과가 없는 보구로 둔다(쓸 이유가 없다)
-    const demerit = (f) => !!f.b && f.b.every((b) => ['stun', 'sealNp', 'sealSkill', 'sealCard', 'delay'].includes(b.t));
+    const demerit = (f) => !!f.b && f.b.every((b) => ['stun', 'sealNp', 'sealSkill', 'sealCard', 'delay'].includes(b.t) && b.dl?.fx !== 'fn');
     if (fn.every(demerit)) fn = [];
     const dmgFn = fn.find((f) => DAMAGE.has(f.t));
     const np = {
@@ -446,7 +541,7 @@ export function transform(raw, now) {
     : { svt: 'KR_nice_servant.json', war: 'KR_nice_war.json', basic: 'KR_basic_svt.json', ce: 'ce.json', mc: 'KR_nice_mystic_code.json', board: 'KR_nice_class_board.json' };
   /** 한국어 이름이 있으면 그것을, 없으면 원래 이름을 쓴다 */
   const ko = (kind, id, name) => raw.ko?.[kind]?.[id] ?? name;
-  const compactSkill = (k, levels) => { const o = base.compactSkill(k, levels); o.name = ko('skill', k.id, o.name); return o; };
+  const compactSkill = (k, levels, npCard) => { const o = base.compactSkill(k, levels, npCard); o.name = ko('skill', k.id, o.name); return o; };
   const compactNp = (n) => { const o = base.compactNp(n); o.name = ko('np', n.id, o.name); return o; };
 
   // ---------- 서번트 ----------
@@ -481,17 +576,48 @@ export function transform(raw, now) {
   const servants = [];
   for (const s of rawServants) {
     if (!(s.type === 'normal' || s.type === 'heroine') || s.collectionNo <= 0) continue;
+    let np = null;
+    // 효과가 비어 있는 자리 채움용 보구(미야모토 이오리의 "???")는 후보에서 뺀다
+    const tds = s.noblePhantasms.filter((n) => n.functions.length);
+    if (s.noblePhantasms.length) np = compactNp(best(tds.length ? tds : s.noblePhantasms));
+    // 대미지 보구의 카드 특성(없으면 0)
+    const npCard = np?.dmg ? { arts: 4001, buster: 4002, quick: 4003 }[np.card] : 0;
     const skills = [];
     for (const num of [1, 2, 3]) {
       const cands = s.skills.filter((k) => k.num === num);
       if (!cands.length) continue;
       const k = best(cands);
-      skills.push(compactSkill(k, 10));
+      skills.push(compactSkill(k, 10, npCard));
     }
-    let np = null;
-    // 효과가 비어 있는 자리 채움용 보구(미야모토 이오리의 "???")는 후보에서 뺀다
-    const tds = s.noblePhantasms.filter((n) => n.functions.length);
-    if (s.noblePhantasms.length) np = compactNp(best(tds.length ? tds : s.noblePhantasms));
+    // 공격 시 발동 효과 중 이 서번트의 보구로는 발동하지 않는 것(대미지 보구가 없거나 카드 종류가 다르다)은 뺀다
+    const trims = (list) => {
+      const fits = (b) => b.t !== 'onAtk' || (!!npCard && (!b.cs || b.cs.includes(npCard) || b.cs.includes(4007)));
+      const linked = list.some((f) => f.on !== undefined || f.off !== undefined);
+      const out = list.map((f) => (f.b?.some((b) => !fits(b)) ? { ...f, b: f.b.filter(fits) } : f));
+      return linked ? out : out.filter((f) => !f.b || f.b.length);
+    };
+    for (const k of skills) k.fn = trims(k.fn);
+    if (np) np.fn = trims(np.fn);
+    // 최대 HP UP 표식은 이 서번트의 스킬·보구가 그 수를 셀 때만 남긴다
+    {
+      const lists = [...skills.map((k) => k.fn), ...(np ? [np.fn] : [])];
+      const counted = new Set();
+      const scan = (f) => {
+        for (const v of [f.sv].flat()) for (const t of v?.ParamAddSelfIndividuality || []) counted.add(t);
+        if (f.t === 'gainNpBuffIndividualSum') for (const t of f.tv || []) counted.add(t);
+        for (const b of f.b || []) for (const g of [...(b.at?.fn || []), ...(b.dl?.fn || [])]) scan(g);
+      };
+      lists.flat().forEach(scan);
+      const keep = (b) => b.t !== 'addMaxhp' || (b.v || []).some((t) => counted.has(t));
+      const strip = (list, linked) => list.map((f) => {
+        if (!f.b) return f;
+        const b = f.b.filter(keep).map((x) => (x.at ? { ...x, at: { ...x.at, fn: strip(x.at.fn, false) } } : x)).filter((x) => !x.at || x.at.fn.length || x.te?.length || x.t === 'npEcho');
+        return { ...f, b };
+      }).filter((f) => linked || !f.b || f.b.length);
+      const run = (list) => strip(list, list.some((f) => f.on !== undefined || f.off !== undefined));
+      for (const k of skills) k.fn = run(k.fn);
+      if (np) np.fn = run(np.fn);
+    }
     const passive = [];
     // 필드에 있는 동안 아군의 버프 부여 성공률을 깎는 패시브(대상 특성 tv, 버프 종류 cs)
     const aura = [];
@@ -505,7 +631,7 @@ export function transform(raw, now) {
         }
         if (f.funcTargetType !== 'self') continue;
         const c = compactFn(f, 1);
-        if (c && c.b) passive.push(c);
+        if (c && c.b) passive.push(...trims([c]));
       }
     }
     // 이벤트 보너스: 기간 한정으로 붙는 패시브 중 자신의 공격 위력 UP과 인연 획득량 UP.
@@ -677,6 +803,8 @@ export function transform(raw, now) {
   const mcs = [];
   for (const m of raw.files[F.mc]) {
     const skills = m.skills.map((k) => compactSkill(k, 10));
+    // 최대 HP UP 표식은 서번트 자신의 스킬·보구로 건 것만 센다(불리한 쪽): 마술예장의 것은 뺀다
+    for (const k of skills) k.fn = k.fn.map((f) => (f.b?.some((b) => b.t === 'addMaxhp') ? { ...f, b: f.b.filter((b) => b.t !== 'addMaxhp') } : f)).filter((f) => !f.b || f.b.length || f.on !== undefined || f.off !== undefined);
     if (skills.some((k) => k.fn.length)) mcs.push({ id: m.id, name: ko('mc', m.id, m.name), skills, face: m.extraAssets?.item?.male || '' });
   }
 

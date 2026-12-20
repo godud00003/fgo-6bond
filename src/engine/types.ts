@@ -2,6 +2,14 @@ export interface Sv {
   Rate?: number; Turn?: number; Count?: number; Value?: number; Value2?: number;
   Correction?: number; Target?: number; TargetRarityList?: number[];
   TargetList?: number[]; ParamAddMaxCount?: number; MultipleGainStar?: number; AndCheckIndividualityList?: number[]; FieldIndividuality?: number[];
+  /** 매턴 ParamAdd만큼 커지는 버프(상한 ParamMax) */
+  ParamAdd?: number; ParamMax?: number;
+  /** 대상(Op)·자신(Self)에게 걸린 해당 상태 1개당 ParamAddValue만큼 커지는 버프(개수 상한 ParamAddMaxCount, 수치 상한 ParamAddMaxValue) */
+  ParamAddValue?: number; ParamAddMaxValue?: number; ParamAddOpIndividuality?: number[]; ParamAddSelfIndividuality?: number[];
+  /** 필드에 있는 대상 1기당 ParamAddValue만큼 커지는 버프: s 아군 쪽·o 적 쪽 특성 조합(AND 묶음의 OR) */
+  ParamAddField?: { s?: number[][]; o: number[][] };
+  /** 이 특성을 가진 상태는 SameBuffLimitNum개까지만 걸린다 */
+  SameBuffLimitNum?: number; SameBuffLimitTargetIndividuality?: number;
 }
 /** 클래스 스코어 판 하나. sq: 칸 id → [종류(b 버스터·a 아츠·q 퀵 카드 위력, np 보구 위력), 천분율] */
 export interface ClassBoard { id: number; name: string; cls: string[]; sq: Record<string, [string, number]> }
@@ -9,6 +17,8 @@ export interface ClassBoard { id: number; name: string; cls: string[]; sq: Recor
 export type ClassScore = Record<string, number[]>;
 export interface BuffDef {
   t: string; cs?: number[]; co?: number[]; v?: number[]; ur?: number[];
+  /** 클래스 상성 덮어쓰기(t가 overwriteClassRelation): 공격 쪽 클래스 → 상대 클래스 → [배율(천분율), f 무조건·m 원래 상성이 더 클 때만·l 더 작을 때만] */
+  cr?: Record<string, Record<string, [number, 'f' | 'm' | 'l']>>;
   /** 상대가 이 특성을 갖지 않을 때 적용된다(co와 함께 있으면 둘 중 하나만 맞아도 된다) */
   nco?: number[];
   /** cs·co의 특성을 전부 만족해야 적용된다(없으면 하나만 맞아도 된다) */
@@ -20,13 +30,20 @@ export interface BuffDef {
   /** t가 'turnEnd'일 때: 턴 종료 시 보유자에게 일어나는 일 */
   te?: { t: 'lossNp' | 'gainNp' | 'clear' | 'disable'; v?: number }[];
   /** t가 'delay'일 때: 버프의 턴 수가 지난 뒤(그 턴이 끝날 때) 보유자에게 일어나는 일. stun은 turn턴 동안 행동 불능, die는 퇴장. */
-  dl?: { fx: 'stun' | 'die'; turn?: number; v?: number[]; fc?: number };
+  dl?: { fx: 'stun' | 'die' | 'fn'; turn?: number; v?: number[]; fc?: number; /** fx가 'fn'일 때: 그때 보유자가 쓴 것처럼 발동하는 이득 */ fn?: Fn[] };
   /** t가 'avoidState'일 때: 막는 상태의 특성(약화 무효는 약화 전반) */
   im?: number[];
   /** 약화 무효로 막을 수 없고 해제도 되지 않는 디메리트 */
   fc?: number;
   /** t가 'afterNp'일 때: 보구로 공격한 뒤 보유자에게 붙는 상태(특성 v, 지속 turn·count). 수를 세는 효과의 재료다. */
   an?: { v: number[]; turn: number; count: number };
+  /**
+   * t가 'onAtk'일 때: 보유자가 공격할 때 발동하는 효과(w: b 대미지 전, a 대미지 후). 보구 공격에도 발동한다.
+   * cs는 카드 조건, 버프의 횟수는 발동 횟수, 버프의 val은 발동하는 효과의 레벨이다.
+   * t가 'turnEnd'(w: e) / 'turnStart'(w: s)일 때: 매턴 종료 시 / 개시 시 보유자가 쓴 것처럼 발동하는 이득.
+   * t가 'npEcho'(w: u)일 때: 다른 아군(co 특성을 가진 쪽)이 보구를 쓰면 소모한 NP × fn[0]의 Value(천분율)만큼 보유자의 NP가 찬다.
+   */
+  at?: { w: 'a' | 'b' | 'e' | 's' | 'u'; fn: Fn[]; /** 아군 HP가 가득이어야 발동: 첫 턴 종료에만 인정 */ hp?: 1 };
 }
 export interface Fn {
   t: string; tg: string; sv: Sv | Sv[]; tv?: number[]; qtv?: number[]; b?: BuffDef[];
