@@ -110,7 +110,8 @@ function fieldTraits(s: State): number[] {
 }
 /** 대상이 가진 특성·상태 중 목록에 해당하는 것의 수(중첩 특공, NP 충전량 계산용) */
 const countIndiv = (traits: number[], buffs: Buff[], list: number[]) =>
-  list.filter((t) => traits.includes(t)).length + buffs.filter((b) => b.d.v?.some((x) => list.includes(x))).length;
+  // 특성 부여(addIndividuality)로 같은 특성이 여러 번 붙었으면 붙은 수만큼 센다(우르즈의 [과거 개찬]: traits에 그 수만큼 들어 있다)
+  traits.filter((t) => list.includes(t)).length + buffs.filter((b) => b.d.v?.some((x) => list.includes(x))).length;
 const hasAny = (list: number[] | undefined, set: number[]) => !list || !list.length || list.some((x) => set.includes(x));
 
 // 전투 기록에 쓰는 이름. 프렌드는 '(프렌드)'를 붙이고, 이름이 같은 다른 서번트가 함께 있으면 클래스로 구분한다.
@@ -605,7 +606,8 @@ function mods(att: Actor, e: Enemy, card: string, pierceDef = false): Mods {
   const ignoreDef = pierceDef || att.buffs.some((b) => b.t === 'pierceDefence');
   for (const b of att.buffs) {
     // 상태 특공: 대상에게 그 상태(버프·디버프)가 걸려 있을 때만
-    if (b.t === 'upDamageIndividualityActiveonly') {
+    // upDamageIndividuality도 상대의 '상태' 특공이다(애비게일 3스의 [공포] 특공, 저주·화상·매료·행동 불능 특공). 서번트의 특성이 아니라 걸린 상태를 본다.
+    if (b.t === 'upDamageIndividualityActiveonly' || (b.t === 'upDamageIndividuality' && b.d.co?.length && !b.d.cs && !b.d.nco)) {
       if (b.d.co?.length && e.buffs.some((x) => x.d.v?.some((t) => b.d.co!.includes(t)))) m.power += buffVal(b, att, e) / 1000;
       continue;
     }
@@ -767,6 +769,8 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
     }
     if (fn.t === 'forceInstantDeath') {
       // 자신이 죽거나(아라쉬 등), 선두의 다른 아군 1기를 제물로 쓴다(진궁). 영구수면 상태의 아군은 제물이 될 수 없다.
+      // 자신이 그 특성을 가졌을 때만 죽는 것(뱀 아내: 첫 사용 때 붙는 표식이 있어야, 즉 2회째 사용부터)은 조건을 본다
+      if (fn.tg === 'self' && fn.tv?.length && !fn.tv.some((t) => actorTraits(a).includes(t))) continue;
       const victim = fn.tg === 'self' ? a : s.actors.find((x) => x !== a && !x.disabled);
       if (victim && !leaving.includes(victim)) leaving.push(victim);
       continue;

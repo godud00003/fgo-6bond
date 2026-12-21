@@ -227,7 +227,8 @@ export function makeCompact(triggerSkills) {
   const hpGated = (id) => (triggerSkills?.[id]?.functions || []).some((g) => g.svals?.[0]?.TriggeredTargetHpRateRange !== undefined);
   // 발동 효과 안의 효과 중 옮기는 것: 아군 쪽은 계산에 넣는 버프, 적 쪽은 받는 대미지에 영향을 주는 약화와 독·화상·저주뿐이다.
   // 발동 효과가 다시 발동 효과를 거는 것(지연·턴 종료 등)은 옮기지 않는다.
-  const FOE_DEBUFF = new Set(['downDefence', 'downDefencecommandall', 'reduceHp', 'downDefenceNpdamage']);
+  // 상태 표식(state)·특성 부여(addIndividuality)는 그 상태를 조건으로 하는 특공의 재료다(프랑켄슈타인 1스의 [전식], 우르즈 3스의 [과거 개찬])
+  const FOE_DEBUFF = new Set(['downDefence', 'downDefencecommandall', 'reduceHp', 'downDefenceNpdamage', 'state', 'addIndividuality']);
   const trigOk = (g) => !g.b || g.b.every((b) => (/^enemy/.test(g.tg) ? FOE_DEBUFF.has(b.t) : BUFFS.has(b.t)));
   const ATK_FN = new Set(['gainNp', 'gainStar', 'addState', 'addStateShort']);
   const ATK_TG = new Set(['self', 'ptAll', 'ptFull', 'enemy', 'enemyAll']);
@@ -253,7 +254,7 @@ export function makeCompact(triggerSkills) {
     }
     if (self.some((f) => f.funcType === 'forceInstantDeath') && !self.some((f) => (f.buffs || []).some((b) => b.type === 'guts'))) return { fx: 'die' };
     // 디메리트가 아닌 지연 발동: 몇 턴 뒤에 오는 이득(이슈타르 3스·수영복 알트리아 1스의 공격력 UP, 살로메 3스의 아군 전체 NP)
-    const fn = hpGated(id) ? [] : turnFx(id).filter((g) => g.t === 'gainNp' || (g.b || []).some((b) => GAIN_BUFF.has(b.t)));
+    const fn = hpGated(id) ? [] : turnFx(id).filter((g) => g.t === 'gainNp' || (g.b || []).some((b) => GAIN_BUFF.has(b.t) || (/^enemy/.test(g.tg) && (b.t === 'state' || b.t === 'addIndividuality'))));
     if (fn.length) return { fx: 'fn', fn };
     return null;
   }
@@ -427,6 +428,14 @@ export function makeCompact(triggerSkills) {
         if (ur?.length) o.ur = ids(ur);
         return o;
       }).filter(Boolean);
+      // 적에게 거는 상태 중 수치로 계산하지 않는 것(매료·공포·혼란·스킬 봉인·즉사 내성 DOWN·[전식] 같은 표식): 상태 표식(state)으로 남긴다.
+      // 그 상태를 조건으로 하는 특공·수 비례 충전의 재료다. 확률이어도, 적의 내성과 무관하게 전부 걸리는 것으로 본다(사용자 결정).
+      // 독·저주·화상(reduceHp)도 같은 취급이다. 수치가 있는 약화(방어력 DOWN 등)가 섞인 효과의 확률은 건드리지 않는다.
+      if (toEnemy) {
+        for (const b of f.buffs) if (!BUFFS.has(b.type) && !ENEMY_BUFFS.has(b.type) && b.type !== 'reduceHp' && b.script?.HP_LOWER === undefined && b.vals?.some((t) => t.id !== 3004 && t.id !== 3005)) buffs.push({ t: 'state', v: ids(b.vals) }); // 특성이 [강화]·[약화]뿐이면 조건으로 쓰일 일이 없어 남기지 않는다
+        const r0 = f.svals[0]?.Rate ?? 0;
+        if (r0 > 0 && r0 < 1000 && buffs.length && buffs.every((b) => b.t === 'state' || b.t === 'reduceHp')) sure = true;
+      }
       buffs.push(...turnEnd);
       // 약화 무효 등: 디메리트(스턴·봉인)를 막는 데 쓴다. im은 막는 상태의 특성이다.
       if (!toEnemy && (f.svals[0]?.Rate ?? 0) >= 1000) for (const b of f.buffs) if (b.type === 'avoidState' && b.ckOpIndv?.length) {
@@ -472,7 +481,7 @@ export function makeCompact(triggerSkills) {
         if (fn.length) buffs.push({ t: 'onAtk', at: { w, fn, ...m }, ...(b.ckSelfIndv?.length ? { cs: ids(b.ckSelfIndv) } : {}) });
       }
       // 확률로만 발동하는 상태(UseRate): 발동하지 않는 것으로 본다. 근성은 상태가 걸려 있는지만 쓰므로 남긴다.
-      if (lowUse) buffs = buffs.filter((b) => b.t === 'guts');
+      if (lowUse) buffs = buffs.filter((b) => b.t === 'guts' || (toEnemy && b.t === 'state'));
       if (!buffs.length) return null;
     } else if (f.funcType === 'gainNpFromTargets') {
       // 다른 아군의 NP를 줄이고 줄인 만큼 얻는 효과만 옮긴다(적의 차지를 빼앗는 쪽은 적 행동을 계산하지 않으므로 제외)
@@ -654,7 +663,8 @@ export function makeCompact(triggerSkills) {
     // 스타가 일정 수 이상 있어야 쓸 수 있는 보구(미스 크레인: 20개)
     if (n.script?.STAR_HIGHER?.length) np.needStar = Math.max(...n.script.STAR_HIGHER);
     const death = fn.find((f) => f.t === 'forceInstantDeath');
-    if (death) np.dies = death.tg === 'self' ? 'self' : 'ally';
+    // 조건이 붙은 즉사(뱀 아내: 2회째 사용 시에만 자신 즉사)는 "쏘면 퇴장하는 보구"로 치지 않는다. 퇴장 자체는 시뮬레이터가 조건을 보고 처리한다.
+    if (death && !(death.tg === 'self' && death.tv?.length)) np.dies = death.tg === 'self' ? 'self' : 'ally';
     return np;
   }
 
