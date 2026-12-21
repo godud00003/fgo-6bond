@@ -138,7 +138,8 @@ export interface Member {
   guest?: boolean;
   /** 인연 우선 서번트 */
   focus?: boolean;
-  /** 인연과 무관한 자리 채우기: 전투에 쓰지 않고, 인연을 받지도 파티 인연을 올리지도 않는다. 코스트가 같거나 낮은 아무 서번트로 바꿔도 결과가 같다. */
+  /** 누구를 넣어도 결과가 같은 자리 채우기: 전투에 쓰지 않고, 파티 인연을 올리지 않으며, 받는 인연도 서번트에 따라 달라지지 않는다
+   *  (인연 MAX라 받지 않거나, 특성 조건 예장·이벤트 보너스에 걸리지 않아 누구나 같은 양을 받는다). 코스트가 같거나 낮은 아무 서번트로 바꿔도 된다. */
   any?: boolean;
   /** 이 퀘스트에서 받는 이벤트 보너스(천분율): 공격 위력 UP, 인연 획득량 UP, 내 파티 전원 인연 UP */
   ev?: Partial<EvBonus>;
@@ -990,7 +991,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
         || wt[idx.get(y.svt.no)!] * (10000 + pctFor(y.svt.traits, y.svt.no)) - wt[idx.get(x.svt.no)!] * (10000 + pctFor(x.svt.traits, x.svt.no)))
       .map((p, k): Member => {
         const i = idx.get(p.svt.no)!;
-        return { ...mk(p, 'filler', k < frontFree), any: (wt[i] <= 0 && !is15[i] && !mustIdx.includes(i) && !p.guest) || undefined };
+        return { ...mk(p, 'filler', k < frontFree), any: (!is15[i] && !mustIdx.includes(i) && !p.guest && !focusNos.has(p.svt.no) && (wt[i] <= 0 || pctFor(p.svt.traits, p.svt.no) === pctFor([]))) || undefined };
       });
     fillers.forEach((f, k) => (k < frontFree ? front : back).push(f));
     if (idle && !npc?.front) back.push(idle);
