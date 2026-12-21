@@ -31,8 +31,8 @@ export interface Settings {
   teapot: number;
   /** 어펜드 스킬 5(스킬 재장전)의 기본 횟수: 등록하지 않은 서번트와 프렌드에 적용(0~3) */
   reload?: number;
-  /** 출전 서번트 전원이 레벨 1이 되는 퀘스트(프렌드 포함). 풀의 ATK는 호출하는 쪽에서 이미 레벨 1로 넣는다. */
-  lv1?: boolean;
+  /** 적에게 거는 약화가 전부 걸리는 것으로 본다(아니면 전부 실패) */
+  debuff?: boolean;
   /** 마술예장(없으면 미사용). mcAuto가 있으면 무시하고 자동으로 고른다. */
   mc?: MysticCode | null;
   /** 자동 선택 후보(전체 마술예장). 예장 없이 먼저 계산하고, 안 되는 편성에만 가장 도움이 되는 예장을 쓴다. */
@@ -248,7 +248,7 @@ function questRules(pool: PoolEntry[], all: Servant[], quest: QuestData, st: Set
   const guests = quest.guests ?? [];
   if (guests.length) {
     pool = [...pool, ...guests.map((g): PoolEntry => ({
-      svt: g.svt, npLv: g.npLv, skillLv: 10, skillLvs: g.skillLvs, atk: st.lv1 ? g.svt.atk[1] : g.atk, weight: 0, startNp: 0, reload: 0, guest: true,
+      svt: g.svt, npLv: g.npLv, skillLv: 10, skillLvs: g.skillLvs, atk: g.atk, weight: 0, startNp: 0, reload: 0, guest: true,
     }))];
     const nos = guests.map((g) => g.svt.no);
     st = { ...st, must: [...new Set([...(st.must ?? []), ...nos])], mustFront: [...new Set([...(st.mustFront ?? []), ...guests.filter((g) => g.front).map((g) => g.svt.no)])] };
@@ -301,13 +301,13 @@ export function findCores(
   /** 프렌드의 ATK(포우 제외): 레벨 90 이하 설정이면 기본 최대 레벨, 그보다 높으면 그 레벨의 수치(레벨별 표가 없으면 100·120 수치 중 낮은 쪽) */
   const fLv = st.friendLv ?? 90;
   const lentAtk = (s: Servant): number =>
-    st.lv1 ? s.atk[1] : fLv <= 90 ? s.atk.max : s.growth?.[fLv - 1] ?? (fLv >= 120 ? s.atk[120] : fLv >= 100 ? s.atk[100] : s.atk.max);
+    fLv <= 90 ? s.atk.max : s.growth?.[fLv - 1] ?? (fLv >= 120 ? s.atk[120] : fLv >= 100 ? s.atk[100] : s.atk.max);
   /** 빌린 프렌드(풀스펙 가정) */
   const lentCfg = (s: Servant, role: 'dealer' | 'support' = 'support'): ActorCfg =>
     ({ svt: s, npLv: st.friendNpLv ?? 1, skillLv: 10, atk: lentAtk(s) + 1000, startNp: (st.friendAppendNp ?? st.startNp) + (st.friendStartNp ?? 0), reload: st.friendReload ?? st.reload ?? 0, role, friend: true, ...evPower(s) });
   /** 서포트 자리: 지정 서포트(NPC)가 있으면 그 NPC를 정해진 육성 상태 그대로(예장·어펜드 없음), 없으면 빌린 프렌드 */
   const friendCfg = (s: Servant, role: 'dealer' | 'support' = 'support'): ActorCfg => (npc
-    ? { svt: npc.svt, npLv: npc.npLv, skillLv: 10, skillLvs: npc.skillLvs, atk: st.lv1 ? npc.svt.atk[1] : npc.atk, startNp: 0, reload: 0, role, friend: true, npc: true }
+    ? { svt: npc.svt, npLv: npc.npLv, skillLv: 10, skillLvs: npc.skillLvs, atk: npc.atk, startNp: 0, reload: 0, role, friend: true, npc: true }
     : lentCfg(s, role));
   // 예장 ATK: 보유한 인연 예장 중 ATK가 가장 높은 것을 주 딜러에게 끼운다고 본다.
   // 예장 없이도 클리어되는 편성은 그대로 두고, 안 되는 편성만 이 예장을 낀 조건으로 다시 계산한다.
@@ -323,7 +323,7 @@ export function findCores(
   // score: 클리어 여부가 아니라 준 대미지로 점수를 매기는 계산. 실패하더라도 어디까지 갔는지가 필요하므로 미리 걸러 내지 않는다.
   const run = (lineup: ActorCfg[], mc: MysticCode | null, score = false) => {
     simulated++;
-    return simulateBest(lineup, quest, rel, st.maxTurns, st.roll, { mc: mc?.skills, cardNp: st.cardNp, commandSpell: useCs, score: st.score, friendScore: st.friendScore, plan: usePlan, prune: score ? false : st.prune });
+    return simulateBest(lineup, quest, rel, st.maxTurns, st.roll, { mc: mc?.skills, cardNp: st.cardNp, commandSpell: useCs, score: st.score, friendScore: st.friendScore, plan: usePlan, prune: score ? false : st.prune, debuff: st.debuff });
   };
   const dmgOf = (s: SimResult) => s.log.reduce((n, t) => n + t.nps.reduce((m, x) => m + x.hits.reduce((k, h) => k + Math.min(h.dmg, h.hp), 0), 0), 0);
 
@@ -566,7 +566,7 @@ const tryLineup = (slots: Slot[], mcs: (MysticCode | null)[]): number => {
   if (dealers.length > 1) {
     const lastQuest: QuestData = { ...quest, waves: [quest.waves[quest.waves.length - 1]], waveCalls: undefined };
     const finishers = dealers
-      .map((d) => ({ d, score: dmgOf(simulateBest([{ ...cfg(d, 'dealer'), startNp: 10000 }], lastQuest, rel, 1, st.roll, { cardNp: st.cardNp, score: st.score, prune: false })) }))
+      .map((d) => ({ d, score: dmgOf(simulateBest([{ ...cfg(d, 'dealer'), startNp: 10000 }], lastQuest, rel, 1, st.roll, { cardNp: st.cardNp, score: st.score, prune: false, debuff: st.debuff })) }))
       .sort((a, b) => b.score - a.score).slice(0, 8).map((x) => x.d);
     for (const d of finishers) if (!top.includes(d)) top.push(d);
   }
@@ -691,7 +691,7 @@ export function finishSearch(parts: CorePart[], pool: PoolEntry[], all: Servant[
       const core = bySim.get(r.sim);
       if (!core) continue;
       let t = done.get(r.sim);
-      if (!t) done.set(r.sim, (t = trimSkills(core.lu, quest, rel, { mc: core.mc?.skills, cardNp: st.cardNp, commandSpell: !!core.cs, score: st.score, friendScore: st.friendScore, roll: st.roll }, r.sim)));
+      if (!t) done.set(r.sim, (t = trimSkills(core.lu, quest, rel, { mc: core.mc?.skills, cardNp: st.cardNp, commandSpell: !!core.cs, score: st.score, friendScore: st.friendScore, roll: st.roll, debuff: st.debuff }, r.sim)));
       r.sim = t;
       r.turns = t.turns;
       const ops = t.log.flatMap((x) => x.ops ?? []);

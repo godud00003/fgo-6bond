@@ -33,6 +33,8 @@ interface State {
   master: Actor | null;
   /** 버프 부여 성공률을 깎는 패시브를 적용하는가(전투 개시 때의 패시브 부여가 끝난 뒤 켠다) */
   auraOn?: boolean;
+  /** 적에게 거는 약화가 전부 걸리는가(아니면 전부 실패) */
+  debuff?: boolean;
   cardNp: number;
   /** 전투 중 추가된 필드 특성(보구·스킬의 필드 변경). turn은 남은 턴 */
   fieldAdd: { trait: number; turn: number }[];
@@ -89,6 +91,8 @@ export interface SimExtra {
   plan?: boolean;
   /** false면 NP 수급 상한으로 미리 걸러 내지 않는다(검증용) */
   prune?: boolean;
+  /** 적에게 거는 약화: true면 확률과 무관하게 전부 걸리고, 아니면 전부 걸리지 않는다(적의 내성·약화 무효를 알 수 없으므로 사용자가 정한다) */
+  debuff?: boolean;
 }
 export type SimMode = 'lazy' | 'eager' | 'relay';
 export interface SimOptions extends SimExtra { maxTurns: number; roll: number; mode: SimMode }
@@ -342,9 +346,12 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
   }
   const sv = svAt(fn, lvIdx, oc);
   // 확률 효과는 실패로 가정한다. 단, 아군에게 거는 버프는 쓰는 쪽의 강화 성공률 UP과 받는 쪽의 받는 강화 성공률 UP을 더해
-  // 100% 이상이면 확정이다(아래에서 대상별로 가린다). 적에게 거는 약화는 적의 내성을 알 수 없으므로 실패로 둔다.
+  // 100% 이상이면 확정이다(아래에서 대상별로 가린다).
+  // 적에게 거는 약화는 적의 내성을 알 수 없다: '디버프 무조건 성공' 설정이면 확률과 무관하게 전부 걸리고, 아니면 전부 걸리지 않는다(아래에서 버프별로 가린다).
+  // 약화가 아닌 것(오베론 보구가 적에게 거는 무적 등)은 전처럼 확률이면 실패, 확정이면 걸린다.
   const chance = sv.Rate !== undefined && sv.Rate < 1000;
-  if (chance && (!fn.b || fn.tg.startsWith('enemy'))) return false;
+  const foe = fn.tg.startsWith('enemy');
+  if (chance && (!fn.b || (foe && (!s.debuff || (sv.Rate ?? 0) <= 0)))) return false;
   // 필드의 적이 일정 수 이하일 때만 발동하는 효과(아소카왕 보구)
   if (fn.ec !== undefined && alive(s).length > fn.ec) return false;
   // 필드에 그 특성의 적이 있을 때만 발동하는 효과(마슈 보구)
@@ -516,7 +523,9 @@ function applyFn(s: State, user: Actor, fn: Fn, lvIdx: number, ally: Actor | und
         else { a.buffs.push(b); hit = true; }
       }
       // 적에게 거는 약화의 조건은 그 적의 상태다(애비게일(여름) 1스: 수면 상태일 때 방어력 DOWN). 걸 때 한 번만 본다.
+      const weak = !d.v || d.v.includes(3005); // 약화(특성 3005)인가
       for (const e of enemies) {
+        if (weak ? !s.debuff : chance) continue;
         if (d.si?.length && !d.si.some((t) => enemyTraits(e).includes(t) || e.buffs.some((b) => b.d.v?.includes(t)))) continue;
         e.buffs.push(mk()); hit = true;
       }
@@ -1026,7 +1035,7 @@ const flagsOf = (top: Fn[]): Flags => {
     stateful: fns.some((f) => STATE_FN.has(f.t)) || buffs.some((b) => b.t === 'upDamageIndividualityActiveonly'),
     dyn: buffs.some((b) => b.t === 'addIndividuality'),
     evasive: buffs.some((b) => b.t === 'invincible' || b.t === 'avoidance'),
-    chancy: fns.some((f) => !!f.b && (pickLv(f.sv, 9).Rate ?? 1000) < 1000 && f.b.some((b) => ATT_BUFF.has(b.t) || DEF_BUFF.has(b.t) || ANY_BUFF.has(b.t))),
+    chancy: fns.some((f) => !!f.b && !f.tg.startsWith('enemy') && (pickLv(f.sv, 9).Rate ?? 1000) < 1000 && f.b.some((b) => ATT_BUFF.has(b.t) || DEF_BUFF.has(b.t) || ANY_BUFF.has(b.t))),
   };
 };
 const svtFlags = new WeakMap<Servant, Flags>();
@@ -1102,9 +1111,10 @@ function useful(s: State, r: SkillRef, target: Actor): boolean {
     const rate = svAt(fn, lv).Rate;
     // 확률 효과는 실패로 본다(성공률 UP으로 확정이 된 아군 버프는 아래에서 따로 가린다)
     const chance = rate !== undefined && rate < 1000;
-    if (chance && (!fn.b || fn.tg.startsWith('enemy'))) continue;
+    if (chance && !fn.b) continue;
     if (!fn.b) { if (CHARGE.has(fn.t) || BUFFLIKE.has(fn.t)) return true; continue; }
-    if (fn.tg.startsWith('enemy')) { if (fn.b.some((d) => DEF_BUFF.has(d.t))) return true; continue; }
+    // 적에게 거는 약화는 '디버프 무조건 성공' 설정일 때만 걸린다(확률과 무관)
+    if (fn.tg.startsWith('enemy')) { if (s.debuff && (rate ?? 1000) > 0 && fn.b.some((d) => DEF_BUFF.has(d.t))) return true; continue; }
     let rec = fn.tg === 'self' ? [r.a] : fn.tg === 'ptOne' ? [target]
       : fn.tg === 'ptAll' || fn.tg === 'ptFull' ? s.actors
         : fn.tg === 'ptOther' || fn.tg === 'ptOtherFull' ? s.actors.filter((a) => a !== r.a) : [];
@@ -1351,7 +1361,7 @@ const needsCache = new WeakMap<Skill, number[]>(), givesCache = new WeakMap<Skil
 /** 확률로 걸리는 버프가 있는 스킬인가 */
 function hasChance(sk: Skill): boolean {
   let v = chanceCache.get(sk);
-  if (v === undefined) chanceCache.set(sk, (v = sk.fn.some((f) => buffy(f) && (pickLv(f.sv, 9).Rate ?? 1000) < 1000)));
+  if (v === undefined) chanceCache.set(sk, (v = sk.fn.some((f) => buffy(f) && !f.tg.startsWith('enemy') && (pickLv(f.sv, 9).Rate ?? 1000) < 1000))); // 적에게 거는 것은 확률이 아니라 설정으로 정한다
   return v;
 }
 /** 이 스킬의 효과가 대상에게 요구하는 특성·상태(개수를 세는 효과의 목록은 조건이 아니다) */
@@ -1575,7 +1585,7 @@ function initState(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra 
     actors: front.filter((c) => !c.bench).map(mkActor),
     bench: front.filter((c) => c.bench).map(mkActor),
     field: [], reserve: [], wave: 0, quest, rel, roll: opt.roll, killed: 0, broken: 0,
-    master: opt.mc?.length || opt.commandSpell ? masterActor([...(opt.mc ?? []), ...(opt.commandSpell ? [COMMAND_SPELL] : [])]) : null, cardNp: opt.cardNp ?? 0, fieldAdd: [], used: 0, stars: 0, starsNext: 0, expend: null, ctx: null as unknown as SkillCtx,
+    master: opt.mc?.length || opt.commandSpell ? masterActor([...(opt.mc ?? []), ...(opt.commandSpell ? [COMMAND_SPELL] : [])]) : null, cardNp: opt.cardNp ?? 0, debuff: !!opt.debuff, fieldAdd: [], used: 0, stars: 0, starsNext: 0, expend: null, ctx: null as unknown as SkillCtx,
   };
   s.ctx = skillCtx(front, quest, opt.mc);
   setLabels(front);

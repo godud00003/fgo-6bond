@@ -429,12 +429,9 @@ export function makeCompact(triggerSkills) {
         return o;
       }).filter(Boolean);
       // 적에게 거는 상태 중 수치로 계산하지 않는 것(매료·공포·혼란·스킬 봉인·즉사 내성 DOWN·[전식] 같은 표식): 상태 표식(state)으로 남긴다.
-      // 그 상태를 조건으로 하는 특공·수 비례 충전의 재료다. 확률이어도, 적의 내성과 무관하게 전부 걸리는 것으로 본다(사용자 결정).
-      // 독·저주·화상(reduceHp)도 같은 취급이다. 수치가 있는 약화(방어력 DOWN 등)가 섞인 효과의 확률은 건드리지 않는다.
+      // 그 상태를 조건으로 하는 특공·수 비례 충전의 재료다. 걸리는지는 시뮬레이터가 '디버프 무조건 성공' 설정으로 정한다(확률은 원본 그대로 둔다).
       if (toEnemy) {
         for (const b of f.buffs) if (!BUFFS.has(b.type) && !ENEMY_BUFFS.has(b.type) && b.type !== 'reduceHp' && b.script?.HP_LOWER === undefined && b.vals?.some((t) => t.id !== 3004 && t.id !== 3005)) buffs.push({ t: 'state', v: ids(b.vals) }); // 특성이 [강화]·[약화]뿐이면 조건으로 쓰일 일이 없어 남기지 않는다
-        const r0 = f.svals[0]?.Rate ?? 0;
-        if (r0 > 0 && r0 < 1000 && buffs.length && buffs.every((b) => b.t === 'state' || b.t === 'reduceHp')) sure = true;
       }
       buffs.push(...turnEnd);
       // 약화 무효 등: 디메리트(스턴·봉인)를 막는 데 쓴다. im은 막는 상태의 특성이다.

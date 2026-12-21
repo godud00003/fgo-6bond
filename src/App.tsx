@@ -19,7 +19,7 @@ interface Prefs {
   /** 이벤트 보너스(서번트별 공격 위력 UP·인연 획득량 UP)를 자동으로 적용한다(기본 켬) */
   evAuto?: boolean;
   poolMode: 'all' | 'owned'; maxTurns: number; costCap: number; roll: number; append2: boolean; append5: boolean; fAppend2: boolean; fAppend5: boolean; fou: number;
-  friendCe: string; np5: number; np4: number; np3: number; teapot: number; mc: number; cardNp: number; lv1: boolean; allowDup: boolean; must: number[]; oc: boolean; cs: boolean; npPlan: boolean; autoUpdate: boolean;
+  friendCe: string; np5: number; np4: number; np3: number; teapot: number; mc: number; cardNp: number; /** 적에게 거는 약화가 전부 걸리는 것으로 계산한다(끄면 전부 실패) */ debuff?: boolean; allowDup: boolean; must: number[]; oc: boolean; cs: boolean; npPlan: boolean; autoUpdate: boolean;
   /** 내 서번트를 스킬 레벨 10 / 어펜드 2·5 개방으로 가정하고 계산한다(육성하면 되는 편성 찾기) */
   /** 프렌드로 빌리는 서번트의 보구 레벨(1~5) */
   fNp?: number;
@@ -36,7 +36,7 @@ interface Prefs {
   score: 'none' | 'full' | 'own'; fScore: 'none' | 'full'; scoreOwn?: Record<number, number[]>;
 }
 const DEFAULT_PREFS: Prefs = {
-  poolMode: 'all', maxTurns: 3, costCap: 112, roll: 0.9, append2: true, append5: true, fAppend2: true, fAppend5: true, fou: 1000, friendCe: '', np5: 1, np4: 2, np3: 5, teapot: 1, mc: -1, cardNp: 0, lv1: false, allowDup: true, must: [], oc: false, cs: false, npPlan: true, autoUpdate: true, score: 'none', fScore: 'none',
+  poolMode: 'all', maxTurns: 3, costCap: 112, roll: 0.9, append2: true, append5: true, fAppend2: true, fAppend5: true, fou: 1000, friendCe: '', np5: 1, np4: 2, np3: 5, teapot: 1, mc: -1, cardNp: 0, debuff: false, allowDup: true, must: [], oc: false, cs: false, npPlan: true, autoUpdate: true, score: 'none', fScore: 'none',
 };
 
 const CLASS_KO: Record<string, string> = {
@@ -204,9 +204,7 @@ function buildPool(data: Data, roster: Roster, prefs: Prefs): PoolEntry[] {
       skillLvs: useOwn && !prefs.maxSkill ? r.skills : undefined,
       // 육성 가정: 어펜드 2(시작 NP 20%)와 어펜드 5 Lv10(재장전 3회)을 연 것으로 본다
       startNp: !useOwn ? undefined : prefs.maxAppend ? Math.max(r.startNp ?? 0, 2000) : r.startNp, reload: !useOwn ? undefined : prefs.maxAppend ? 3 : r.reload,
-      // 레벨 1 고정 퀘스트: 레벨 1 ATK + 포우 강화(가져온 서번트는 실제 강화량)
-      atk: prefs.lv1 ? svt.atk[1] + (useOwn && r.fou !== undefined ? r.fou : prefs.fou)
-        : up ? up.atk : useOwn && r.atk ? r.atk : svt.atk[useOwn ? r.lv : 'max'] + prefs.fou, weight: useOwn && (r.bondMax || r.bond15) ? 0 : 1, bond15: useOwn && !!r.bond15,
+      atk: up ? up.atk : useOwn && r.atk ? r.atk : svt.atk[useOwn ? r.lv : 'max'] + prefs.fou, weight: useOwn && (r.bondMax || r.bond15) ? 0 : 1, bond15: useOwn && !!r.bond15,
       bondLv: useOwn ? bondLvOf(r) : 0,
     });
   }
@@ -321,7 +319,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
       // 프렌드 예장 칸은 하나: 인연 예장이거나, 시작 NP 예장(np:수치)이거나
       friendCe: fNo && fNo !== 'np' && fNo !== 'auto' ? { no: Number(fNo), mlb: fMlb === '1' } : null, friendCeAuto: fNo === 'auto', friendStartNp: fNo === 'np' ? Number(fMlb) : 0, topN: 10, teapot: prefs.teapot,
       // 마술예장: -1 자동 선택, 0 사용 안 함, 그 외 지정
-      mc: data.mcs.find((m) => m.id === prefs.mc) ?? null, mcAuto: prefs.mc === -1 ? data.mcs : undefined, orderChange: prefs.oc, commandSpell: !!prefs.cs, npPlan: prefs.npPlan ?? true, cardNp: prefs.cardNp, lv1: prefs.lv1, allowDup: prefs.allowDup,
+      mc: data.mcs.find((m) => m.id === prefs.mc) ?? null, mcAuto: prefs.mc === -1 ? data.mcs : undefined, orderChange: prefs.oc, commandSpell: !!prefs.cs, npPlan: prefs.npPlan ?? true, cardNp: prefs.cardNp, debuff: !!prefs.debuff, allowDup: prefs.allowDup,
       // 퀘스트가 편성을 강제하는 서번트는 검색 쪽에서 더한다(막간의 이야기·강화 퀘스트라고 해서 그 서번트가 필수인 것은 아니다)
       must: prefs.must ?? [],
       // 인연 우선 서번트: 인연 MAX로 표시한 서번트는 받을 인연이 없으므로 뺀다
@@ -561,10 +559,10 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
             </div>
           </div>
           <div className="optgroup">
-            <span className="ohead"><span className="tag">퀘스트 기믹</span></span>
+            <span className="ohead"><span className="tag">기타</span></span>
             <div className="opts">
-              <label className="check" title="2부 6장의 일부 전투처럼 출전 서번트 전원(프렌드 포함)의 레벨이 1이 되는 기믹. 스킬·보구 레벨은 그대로이고 ATK만 레벨 1 수치로 계산합니다."><input type="checkbox" checked={prefs.lv1} onChange={(e) => set('lv1', e.target.checked)} /> 전원 레벨 1 고정 (2부 6장)</label>
               <label className="check" title="진행 중인 이벤트의 보너스 서번트에게 붙는 공격 위력 UP과 인연 획득량 UP을 자동으로 계산에 넣습니다. 공격 위력 UP은 프렌드 서번트에게도 걸리고, 인연 UP은 내 서번트에게만 걸립니다. 어떤 서번트가 받는지는 퀘스트를 고르면 위에 표시됩니다."><input type="checkbox" checked={prefs.evAuto ?? true} onChange={(e) => set('evAuto', e.target.checked)} /> 이벤트 보너스 자동 적용 (공격 위력·인연)</label>
+              <label className="check" title="적에게 거는 약화(방어력 DOWN, 독·저주·화상, 매료·공포·스킬 봉인 같은 상태)가 확률과 무관하게 전부 걸리는 것으로 계산합니다. 끄면 전부 걸리지 않는 것으로 계산합니다(적의 약화 내성·약화 무효를 알 수 없기 때문). 약화가 걸려야 켜지는 특공·NP 충전도 여기에 따라갑니다."><input type="checkbox" checked={!!prefs.debuff} onChange={(e) => set('debuff', e.target.checked)} /> 디버프 무조건 성공</label>
             </div>
           </div>
         </div>
@@ -690,8 +688,7 @@ function raiseList(r: PartyResult, roster: Roster, prefs: Prefs): { name: string
       if ((ro.startNp ?? (prefs.append2 ? 2000 : 0)) < 2000) todo.push('어펜드 2 (시작 NP 20%)');
       if ((ro.reload ?? ((prefs.append5 ?? true) ? 3 : 0)) < 3) todo.push('어펜드 5 Lv10');
     }
-    // 레벨 1 고정 퀘스트에서는 레벨을 올려도 달라지지 않는다
-    const up = prefs.maxLevel && !prefs.lv1 ? raiseTo90(m.svt, ro, prefs.fou) : null;
+    const up = prefs.maxLevel ? raiseTo90(m.svt, ro, prefs.fou) : null;
     if (up) todo.push(`레벨 ${up.level} → 90${up.grails ? ` (성배 ${up.grails}개)` : ''}`);
     if (todo.length) out.push({ name: m.svt.name, todo });
   }

@@ -28,8 +28,7 @@ for (const sv of quest.survive ?? []) console.log(' survive wave', sv.wave, sv.t
 quest.waves.forEach((w, i) => console.log(' wave', i + 1, w.map((e) => `${e.name}(${e.cls},${e.bars.join('/')})`).join(' ')));
 
 const npDefault = (s: Servant) => (s.rarity >= 5 ? 1 : s.rarity === 4 ? 2 : 5);
-const lv1 = !!process.env.LV1; // LV1=1 이면 전원 레벨 1 고정
-const pool: PoolEntry[] = servants.map((s) => ({ svt: s, npLv: npDefault(s), skillLv: 10, atk: (lv1 ? s.atk[1] : s.atk.max) + 1000, weight: 1 }));
+const pool: PoolEntry[] = servants.map((s) => ({ svt: s, npLv: npDefault(s), skillLv: 10, atk: s.atk.max + 1000, weight: 1 }));
 const stock: CEStock[] = ces.map((ce) => ({ ce, count: 1, mlb: true }));
 const mcs: MysticCode[] = j('mcs.json');
 // 환경 변수: MC=마술예장 id, CARDNP=평타 NP 가정(100 = 1%)
@@ -54,7 +53,8 @@ if (process.env.SCORE) for (const b of j('boards.json') as { cls: string[]; sq: 
   for (const c of b.cls) fullScore[c] = v;
 }
 quest.eventId = c.war.ev;
-const st = { exclude: (process.env.EX || '').split(',').filter(Boolean).map(Number), excludeFriend: !!process.env.EXF, eventAt: process.env.EVB ? (Number(process.env.EVB) > 1 ? Number(process.env.EVB) : Math.floor(Date.now() / 1000)) : undefined, score: process.env.SCORE ? fullScore : undefined, friendScore: process.env.SCORE ? fullScore : undefined, commandSpell: !!process.env.CS, npPlan: !process.env.NOPLAN, prune: !process.env.NOPRUNE, friendCeAuto: process.env.FCE === 'auto', friendStartNp: Number(process.env.FNP || 0), reload: process.env.NORELOAD ? 0 : 3, eventCe: process.env.EV ? (([np, power, count]) => ({ np, power, count: count || 1, cost: 12 }))(process.env.EV.split(',').map(Number)) : null, must: (process.env.MUST || '').split(',').filter(Boolean).map(Number), focus: (process.env.FOCUS || '').split(',').filter(Boolean).map(Number), allowDup: !process.env.NODUP, lv1, mc: mcs.find((m) => m.id === Number(process.env.MC)) ?? null, mcAuto: process.env.MC === 'auto' ? mcs : undefined, orderChange: !!process.env.OC, cardNp: Number(process.env.CARDNP || 0), maxTurns: Number(process.argv[4] || 3), costCap: Number(process.env.COST || 112), plainCe: process.env.PLAIN ? (([r3, r4, r5]) => ({ r3, r4, r5 }))(process.env.PLAIN.split(',').map(Number)) : null, roll: 0.9, startNp: 2000, friendCe: null, topN: 5, teapot: 1 };
+// DEBUFF=1 이면 적에게 거는 약화가 전부 걸리는 것으로 계산한다(기본은 전부 실패)
+const st = { debuff: !!process.env.DEBUFF, exclude: (process.env.EX || '').split(',').filter(Boolean).map(Number), excludeFriend: !!process.env.EXF, eventAt: process.env.EVB ? (Number(process.env.EVB) > 1 ? Number(process.env.EVB) : Math.floor(Date.now() / 1000)) : undefined, score: process.env.SCORE ? fullScore : undefined, friendScore: process.env.SCORE ? fullScore : undefined, commandSpell: !!process.env.CS, npPlan: !process.env.NOPLAN, prune: !process.env.NOPRUNE, friendCeAuto: process.env.FCE === 'auto', friendStartNp: Number(process.env.FNP || 0), reload: process.env.NORELOAD ? 0 : 3, eventCe: process.env.EV ? (([np, power, count]) => ({ np, power, count: count || 1, cost: 12 }))(process.env.EV.split(',').map(Number)) : null, must: (process.env.MUST || '').split(',').filter(Boolean).map(Number), focus: (process.env.FOCUS || '').split(',').filter(Boolean).map(Number), allowDup: !process.env.NODUP, mc: mcs.find((m) => m.id === Number(process.env.MC)) ?? null, mcAuto: process.env.MC === 'auto' ? mcs : undefined, orderChange: !!process.env.OC, cardNp: Number(process.env.CARDNP || 0), maxTurns: Number(process.argv[4] || 3), costCap: Number(process.env.COST || 112), plainCe: process.env.PLAIN ? (([r3, r4, r5]) => ({ r3, r4, r5 }))(process.env.PLAIN.split(',').map(Number)) : null, roll: 0.9, startNp: 2000, friendCe: null, topN: 5, teapot: 1 };
 const t0 = Date.now();
 // SHARDS=n 이면 탐색을 n몫으로 나눠 차례로 계산한 뒤 합친다(앱의 워커 분할과 같은 경로)
 const shards = Number(process.env.SHARDS || 0);
