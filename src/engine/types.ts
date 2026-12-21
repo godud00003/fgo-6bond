@@ -27,12 +27,12 @@ export interface BuffDef {
   all?: number;
   /** 필드의 아군 중에 p를 모두 갖고 n을 하나도 갖지 않은 서번트가 있을 때만 걸리는 버프 */
   fa?: { p: number[]; n?: number[] };
-  /** 보유자가 이 특성 중 하나(또는 필드 특성)를 가질 때만 걸리는 버프 */
+  /** 보유자가 이 특성·상태 중 하나(또는 필드 특성)를 가진 동안만 켜지는 버프. 조건은 전투 중 수시로 다시 판정한다. 적에게 거는 약화에서는 걸 때 그 적의 상태를 본다. */
   si?: number[];
   /** t가 'turnEnd'일 때: 턴 종료 시 보유자에게 일어나는 일 */
   te?: { t: 'lossNp' | 'gainNp' | 'clear' | 'disable'; v?: number }[];
   /** t가 'delay'일 때: 버프의 턴 수가 지난 뒤(그 턴이 끝날 때) 보유자에게 일어나는 일. stun은 turn턴 동안 행동 불능, die는 퇴장. */
-  dl?: { fx: 'stun' | 'die' | 'fn'; turn?: number; v?: number[]; fc?: number; /** fx가 'fn'일 때: 그때 보유자가 쓴 것처럼 발동하는 이득 */ fn?: Fn[] };
+  dl?: { fx: 'stun' | 'die' | 'fn'; turn?: number; /** 스킬 레벨별 턴 수(레벨에 따라 다를 때만) */ tl?: number[]; v?: number[]; fc?: number; /** fx가 'fn'일 때: 그때 보유자가 쓴 것처럼 발동하는 이득 */ fn?: Fn[] };
   /** t가 'avoidState'일 때: 막는 상태의 특성(약화 무효는 약화 전반) */
   im?: number[];
   /** 약화 무효로 막을 수 없고 해제도 되지 않는 디메리트 */
@@ -67,6 +67,14 @@ export interface Fn {
   st?: number;
   /** 상태 해제(subState) 중 아군의 약화 해제 */
   cl?: number;
+  /** 상태 해제(subState) 중 보구의 디메리트: 자신의 강화 해제(우미인), 적의 독·저주·화상 해제(UDK-바게스트·산타 나이팅게일) */
+  rm?: 1;
+  /** moveState: 적에게서 지운 상태가 자신에게 붙는다(레이디 아발론 3스) */
+  mv?: 1;
+  /** 대상 조건(tv)의 상태에서 해제 불능 상태(패시브)는 빼고 본다(유이 쇼세츠 보구) */
+  xu?: 1;
+  /** 그 스킬을 n번째로 쓸 때만 들어가는 효과(베니엔마(버서커) 1스: 첫 사용에만 배식 효과) */
+  nth?: number;
   /** 조건부 효과: 같은 스킬·보구의 fn[on]이 성공했을 때만 / fn[off]가 실패했을 때만 발동한다 */
   on?: number;
   off?: number;
@@ -114,13 +122,13 @@ export interface Servant {
    * 보구(효과 transformServant)를 쓰면 바뀌는 모습(아오자키 아오코 → 슈퍼 아오코)의 스킬·보구·특성. atk: 최대 레벨 ATK의 차이.
    * 기본 모습의 보구는 대미지가 없고, 바뀐 모습의 보구가 대미지 보구다.
    */
-  npTo?: { skills: Skill[]; np: NP; atk: number; traits: number[] };
+  npTo?: { skills: Skill[]; np: NP; atk: number; traits: number[]; /** 바뀐 모습의 클래스 스킬(패시브). 변신하면 기본 모습의 것 대신 걸린다. */ passive?: Fn[] };
   /**
    * 전투 중 쌓이는 게이지(에레쉬키갈(비스트)의 마스터 호감도). steps: 단계 1, 2, …가 되는 누적치. 단계에 따라 보구 위력(damageNpBattlePointPhase)과 Fn.bp 조건이 정해진다.
    * start: 스타팅 멤버, field: [필드 특성, 값](전투 중 1회), skill: 자신의 스킬 사용, first: 그 턴에 누구보다 먼저 쓴 스킬, oc: 오버차지 2단계부터 단계마다, mc: 마술예장 스킬의 대상.
    * 프렌드는 오르지 않는다(단계 0).
    */
-  bp?: { steps: number[]; start: number; field?: [number, number]; skill: number; first: number; oc: number; mc: number };
+  bp?: { steps: number[]; start: number; /** 인연 레벨 조건분(달성한 것으로 본다) */ bond: number; field?: [number, number]; skill: number; first: number; oc: number; mc: number };
   /** 보구(효과 npForm)를 쓰면 정해진 턴 동안 바뀌는 대미지 보구(마슈: 3턴 동안 광역 Buster 보구) */
   npNext?: { np: NP };
   /**
