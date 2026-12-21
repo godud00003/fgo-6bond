@@ -701,13 +701,13 @@ function Result({ r, rank, base, wait, raise }: { r: PartyResult; rank: number; 
   const member = (m: PartyResult['front'][0], k: number, pos: number) => (
     <div key={k} className={`slot ${m.friend ? 'friend' : ''}`}>
       <div className="pos">{pos}</div>
-      {m.svt ? <Face src={m.svt.face} name={m.svt.name} /> : <span className="face ph">?</span>}
-      <div className="mname">{m.focus && <b className="bond" title="인연 우선 서번트">★ </b>}{m.svt ? m.svt.name : '프렌드 (자유)'}</div>
+      {m.any ? <span className="face ph" title={`예: ${m.svt.name}`}>?</span> : m.svt ? <Face src={m.svt.face} name={m.svt.name} /> : <span className="face ph">?</span>}
+      <div className="mname">{m.focus && <b className="bond" title="인연 우선 서번트">★ </b>}{m.any ? '상관없음' : m.svt ? m.svt.name : '프렌드 (자유)'}</div>
       <div className="small muted">
-        {m.guest ? `고정 출전 NPC${m.role === 'dealer' ? ' (딜러)' : m.role === 'support' ? ' (서포터)' : ' (전투에 쓰지 않음)'}` : m.npc ? `지정 서포트${m.role === 'dealer' ? ' (딜러)' : m.role === 'filler' ? ' (전투에 쓰지 않음)' : ''}` : m.friend ? (m.svt ? `프렌드 ${m.role === 'dealer' ? '(딜러)' : '서포트'}` : '아무 서번트나') : ROLE_KO[m.role]}
+        {m.any ? <span title={`인연을 받지도 올리지도 않고 전투에도 쓰지 않는 자리입니다. 코스트 ${m.svt.cost} 이하면 누구든 됩니다. 계산에 쓴 서번트: ${m.svt.name}`}>★{m.svt.rarity} 이하 아무 서번트 (코스트 {m.svt.cost})</span> : m.guest ? `고정 출전 NPC${m.role === 'dealer' ? ' (딜러)' : m.role === 'support' ? ' (서포터)' : ' (전투에 쓰지 않음)'}` : m.npc ? `지정 서포트${m.role === 'dealer' ? ' (딜러)' : m.role === 'filler' ? ' (전투에 쓰지 않음)' : ''}` : m.friend ? (m.svt ? `프렌드 ${m.role === 'dealer' ? '(딜러)' : '서포트'}` : '아무 서번트나') : ROLE_KO[m.role]}
         {m.sub && <b className="sub"> · 교체 투입</b>}{m.swapOut && <b className="sub"> · 오더 체인지로 나감</b>}
       </div>
-      {m.svt && !m.friend && !m.guest && <div className="small"><b className={m.counted ? 'bond' : 'muted'}>{m.counted ? `+${m.bond.toLocaleString()}` : '인연 MAX'}</b></div>}
+      {m.svt && !m.friend && !m.guest && !m.any && <div className="small"><b className={m.counted ? 'bond' : 'muted'}>{m.counted ? `+${m.bond.toLocaleString()}` : '인연 MAX'}</b></div>}
       {m.ev && <div className="small sub" title="이 퀘스트에서 받는 보너스">{[m.ev.power && `위력 ${pctText(m.ev.power)}`, m.ev.bond && `인연 ${pctText(m.ev.bond)}`, m.ev.team && `전원 인연 ${pctText(m.ev.team)}`].filter(Boolean).join(' · ')}</div>}
       <div className={`slotce ${!m.friend && m.ce && ((r.atkCe && m.ce.ce.no === r.atkCe.ce.no) || (r.eventCe && m.ce.ce.no === EVENT_CE_NO)) ? 'need' : ''}`}>
         {m.ce ? (

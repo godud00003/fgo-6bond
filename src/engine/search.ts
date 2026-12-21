@@ -138,6 +138,8 @@ export interface Member {
   guest?: boolean;
   /** 인연 우선 서번트 */
   focus?: boolean;
+  /** 인연과 무관한 자리 채우기: 전투에 쓰지 않고, 인연을 받지도 파티 인연을 올리지도 않는다. 코스트가 같거나 낮은 아무 서번트로 바꿔도 결과가 같다. */
+  any?: boolean;
   /** 이 퀘스트에서 받는 이벤트 보너스(천분율): 공격 위력 UP, 인연 획득량 UP, 내 파티 전원 인연 UP */
   ev?: Partial<EvBonus>;
   /** 이 서번트에게 끼우는 예장(인연 효과는 누가 껴도 같고, ATK가 높은 예장을 딜러에게 먼저 준다). 프렌드는 프렌드가 낀 예장. */
@@ -986,7 +988,10 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
     const fillers = b.fillers.map((i) => pool[i])
       .sort((x, y) => Number(mustFront.has(idx.get(y.svt.no)!)) - Number(mustFront.has(idx.get(x.svt.no)!))
         || wt[idx.get(y.svt.no)!] * (10000 + pctFor(y.svt.traits, y.svt.no)) - wt[idx.get(x.svt.no)!] * (10000 + pctFor(x.svt.traits, x.svt.no)))
-      .map((p, k) => mk(p, 'filler', k < frontFree));
+      .map((p, k): Member => {
+        const i = idx.get(p.svt.no)!;
+        return { ...mk(p, 'filler', k < frontFree), any: (wt[i] <= 0 && !is15[i] && !mustIdx.includes(i) && !p.guest) || undefined };
+      });
     fillers.forEach((f, k) => (k < frontFree ? front : back).push(f));
     if (idle && !npc?.front) back.push(idle);
     else if (!friend && !idle) back.push({ svt: null as unknown as Servant, friend: true, role: 'filler', bond: 0, counted: false });
