@@ -1,4 +1,4 @@
-import { findCores, finishSearch, type CEStock, type CorePart, type PoolEntry, type Settings, type Shard } from './engine/search.ts';
+import { findCores, prepareSearchResults, type CEStock, type CorePart, type PartyResult, type PoolEntry, type ResultServant, type SearchOutput, type Settings, type Shard } from './engine/search.ts';
 import type { QuestData, Rel, Servant } from './engine/types.ts';
 
 export interface WorkerRequest { pool: PoolEntry[]; servants: Servant[]; stock: CEStock[]; quest: QuestData; rel: Rel; settings: Settings }
@@ -8,14 +8,24 @@ export interface WorkerRequest { pool: PoolEntry[]; servants: Servant[]; stock: 
  */
 export type WorkerMessage =
   | { type: 'cores'; req: WorkerRequest; shard: Shard }
-  | { type: 'finish'; parts: CorePart[] };
+  | { type: 'finish'; parts: CorePart[] }
+  | { type: 'filter'; no: number };
+
+export type WorkerReply =
+  | { type: 'progress'; done: number; total: number }
+  | { type: 'cores'; part: CorePart }
+  | { type: 'done'; output: SearchOutput; servants: ResultServant[] }
+  | { type: 'filtered'; no: number; results: PartyResult[] }
+  | { type: 'error'; message: string };
 
 let req: WorkerRequest | null = null;
+let results: ReturnType<typeof prepareSearchResults> | null = null;
 
 self.onmessage = (ev: MessageEvent<WorkerMessage>) => {
   try {
     if (ev.data.type === 'cores') {
       req = ev.data.req;
+      results = null;
       const { pool, servants, stock, quest, rel, settings } = req;
       let last = 0;
       const part = findCores(pool, servants, stock, quest, rel, settings, (done, total) => {
@@ -23,9 +33,14 @@ self.onmessage = (ev: MessageEvent<WorkerMessage>) => {
         if (now - last > 100) { last = now; self.postMessage({ type: 'progress', done, total }); }
       }, ev.data.shard);
       self.postMessage({ type: 'cores', part });
-    } else if (req) {
+    } else if (ev.data.type === 'finish' && req) {
       const { pool, servants, stock, quest, rel, settings } = req;
-      self.postMessage({ type: 'done', output: finishSearch(ev.data.parts, pool, servants, stock, quest, settings, rel) });
+      results = prepareSearchResults(ev.data.parts, pool, servants, stock, quest, settings, rel);
+      req = null;
+      self.postMessage({ type: 'done', output: results.output, servants: results.servants });
+    } else if (ev.data.type === 'filter' && results) {
+      const { no } = ev.data;
+      self.postMessage({ type: 'filtered', no, results: results.forServant(no) });
     }
   } catch (e) {
     self.postMessage({ type: 'error', message: String(e) });

@@ -5,7 +5,8 @@ import UpdateWorker from './update.worker.ts?worker&inline';
 import { DATA_FMT, REGION_KO, latestVer, loadCached, saveCached, type Dataset, type Region } from './update.ts';
 import { fetchQuest, namuQuery, resolveQuest, type Candidate } from './engine/quest.ts';
 import { EVENT_CE_NO, eventBonusOf } from './engine/search.ts';
-import type { CEStock, CorePart, PartyResult, PoolEntry, SearchOutput, Settings } from './engine/search.ts';
+import type { CEStock, CorePart, PartyResult, PoolEntry, ResultServant, SearchOutput, Settings } from './engine/search.ts';
+import type { WorkerMessage, WorkerReply } from './worker.ts';
 import type { BondCE, EnemyDef, MysticCode,QuestData, Rel, Servant, War } from './engine/types.ts';
 
 type Data = Dataset;
@@ -259,12 +260,23 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
   const [progress, setProgress] = useState<number | null>(null);
-  const [output, setOutput] = useState<SearchOutput | null>(null);
+  const [output, setOutput] = useState<(SearchOutput & { servants: ResultServant[] }) | null>(null);
+  const [resultFilter, setResultFilter] = useState<{ no: number; results: PartyResult[] | null } | null>(null);
   const workers = useRef<Worker[]>([]);
   const stopWorkers = () => { for (const w of workers.current) w.terminate(); workers.current = []; };
   const set = <K extends keyof Prefs>(k: K, v: Prefs[K]) => setPrefs((p) => ({ ...p, [k]: v }));
 
+  const filterResults = (no: number | null) => {
+    if (no === null || no === resultFilter?.no) { setResultFilter(null); return; }
+    const worker = workers.current[0];
+    if (!worker) return;
+    setResultFilter({ no, results: null });
+    worker.postMessage({ type: 'filter', no } satisfies WorkerMessage);
+  };
+
   const pick = async (c: Candidate) => {
+    stopWorkers();
+    setProgress(null); setResultFilter(null);
     setPicked(c); setQuest(null); setOutput(null); setErr(''); setLoading(true);
     try {
       const q = await fetchQuest(c.quest.id, c.phase, data.names, c.label, data.servants);
@@ -275,6 +287,8 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
     setLoading(false);
   };
   const doSearch = () => {
+    stopWorkers();
+    setProgress(null); setResultFilter(null);
     const r = resolveQuest(query, data.wars);
     setCands(r.candidates); setNote(r.note); setPicked(null); setQuest(null); setOutput(null);
     if (r.candidates.length === 1) void pick(r.candidates[0]);
@@ -287,20 +301,35 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
     const count = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
     const ws = Array.from({ length: count }, () => new SearchWorker());
     workers.current = ws;
-    setProgress(0); setOutput(null); setErr('');
+    setProgress(0); setOutput(null); setResultFilter(null); setErr('');
     const prog = ws.map(() => [0, 1]);
     const parts: CorePart[] = [];
     ws.forEach((w, index) => {
-      w.onmessage = (ev) => {
+      w.onmessage = (ev: MessageEvent<WorkerReply>) => {
         if (workers.current !== ws) return; // 새 계산이 시작됐다
-        if (ev.data.type === 'progress') {
-          prog[index] = [ev.data.done, ev.data.total];
+        const message = ev.data;
+        if (message.type === 'progress') {
+          prog[index] = [message.done, message.total];
           setProgress(prog.reduce((n, p) => n + p[0], 0) / Math.max(1, prog.reduce((n, p) => n + p[1], 0)));
-        } else if (ev.data.type === 'cores') {
-          parts.push(ev.data.part);
-          if (parts.length === count) ws[0].postMessage({ type: 'finish', parts });
-        } else if (ev.data.type === 'done') { setOutput(ev.data.output); setProgress(null); stopWorkers(); }
-        else { setErr(ev.data.message); setProgress(null); stopWorkers(); }
+        } else if (message.type === 'cores') {
+          parts.push(message.part);
+          if (parts.length === count) {
+            ws[0].postMessage({ type: 'finish', parts } satisfies WorkerMessage);
+            parts.length = 0;
+            for (const other of ws.slice(1)) other.terminate();
+          }
+        } else if (message.type === 'done') {
+          setOutput({ ...message.output, servants: message.servants });
+          setProgress(null);
+        } else if (message.type === 'filtered') {
+          setResultFilter((prev) => prev?.no === message.no ? { no: message.no, results: message.results } : prev);
+        } else {
+          setErr(message.message);
+          setProgress(null);
+          setResultFilter(null);
+          setOutput((prev) => prev && { ...prev, servants: [] });
+          stopWorkers();
+        }
       };
     });
     const ceStock: CEStock[] = data.ces.map((ce) => ({ ce, count: stock[ce.no]?.count ?? 1, mlb: stock[ce.no]?.mlb ?? true, atk: stock[ce.no]?.atk ?? ce.atk }));
@@ -347,6 +376,8 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
     : []), [quest, data, roster, prefs.poolMode, prefs.evAuto, prefs.exclude]);
   const ownedCount = useMemo(() => Object.values(roster).filter((r) => r.owned).length, [roster]);
   const minTurns = quest ? suggestTurns(quest) : 0;
+  const results = resultFilter ? resultFilter.results ?? [] : output?.results ?? [];
+  const selectedServant = output?.servants.find((s) => s.no === resultFilter?.no);
   // 반드시 포함·인연 우선으로 고를 수 있는 서번트: 서번트 풀에서 제외한 서번트를 뺀 것
   const poolSvts = (prefs.poolMode === 'owned' ? data.servants.filter((s) => roster[s.no]?.owned) : data.servants).filter((s) => !prefs.exclude?.includes(s.no));
 
@@ -621,7 +652,25 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
               {output.bestFail && <p>가장 근접한 조합: {output.bestFail.names.join(' + ')} — 적 {output.bestFail.sim.total}기 중 {output.bestFail.sim.killed}기 처치{output.bestFail.sim.bars > output.bestFail.sim.total ? `, HP 게이지 ${output.bestFail.sim.bars}줄 중 ${output.bestFail.sim.broken}줄 파괴` : ''}</p>}
             </div>
           )}
-          {output.results.map((r, i) => <Result key={i} r={r} rank={i + 1} base={quest.bond} wait={(quest.survive ?? []).reduce((n, sv) => n + sv.turns, 0)} raise={raiseList(r, roster, prefs)} />)}
+          {output.servants.length > 0 && (
+            <div className="result-filters" role="group" aria-label="포함 서번트로 추천 파티 필터">
+              <button type="button" className={!resultFilter ? 'on' : ''} aria-pressed={!resultFilter} onClick={() => filterResults(null)}>전체</button>
+              {output.servants.map((s) => (
+                <button type="button" key={s.no} className={resultFilter?.no === s.no ? 'on' : ''}
+                  aria-label={`${s.name} 포함 편성 ${s.count}개`} aria-pressed={resultFilter?.no === s.no}
+                  title={`${s.name} · ${s.count}개`} onClick={() => filterResults(s.no)}>
+                  <Face src={s.face} name={s.name} />
+                </button>
+              ))}
+            </div>
+          )}
+          {selectedServant && (
+            <p className="muted small" role="status">
+              {selectedServant.name} 포함 편성 {selectedServant.count.toLocaleString()}개
+              {resultFilter?.results === null ? ' · 불러오는 중…' : results.length < selectedServant.count ? ` · 상위 ${results.length}개 표시` : ''}
+            </p>
+          )}
+          {results.map((r, i) => <Result key={`${resultFilter?.no ?? 'all'}:${i}`} r={r} rank={i + 1} base={quest.bond} wait={(quest.survive ?? []).reduce((n, sv) => n + sv.turns, 0)} raise={raiseList(r, roster, prefs)} selectedNo={resultFilter?.no} />)}
         </section>
       )}
     </main>
@@ -698,30 +747,34 @@ function raiseList(r: PartyResult, roster: Roster, prefs: Prefs): { name: string
   return out;
 }
 
-function Result({ r, rank, base, wait, raise }: { r: PartyResult; rank: number; base: number; wait: number; raise: { name: string; todo: string[] }[] }) {
+function Result({ r, rank, base, wait, raise, selectedNo }: { r: PartyResult; rank: number; base: number; wait: number; raise: { name: string; todo: string[] }[]; selectedNo?: number }) {
   const [open, setOpen] = useState(rank === 1);
   // 게임의 편성 화면처럼 한 칸에 서번트와 그 서번트가 끼는 예장을 함께 보여 준다
-  const member = (m: PartyResult['front'][0], k: number, pos: number) => (
-    <div key={k} className={`slot ${m.friend ? 'friend' : ''}`}>
-      <div className="pos">{pos}</div>
-      {m.any ? <span className="face ph" title={`예: ${m.svt.name}`}>?</span> : m.svt ? <Face src={m.svt.face} name={m.svt.name} /> : <span className="face ph">?</span>}
-      <div className="mname">{m.focus && <b className="bond" title="인연 우선 서번트">★ </b>}{m.any ? '상관없음' : m.svt ? m.svt.name : '프렌드 (자유)'}</div>
-      <div className="small muted">
-        {m.any ? <span title={`전투에 쓰지 않는 자리입니다. ${m.counted ? '받는 인연은 누구를 넣어도 같습니다(인연 MAX가 아닌 서번트 기준). ' : '인연을 받지도 올리지도 않습니다. '}코스트 ${m.svt.cost} 이하면 누구든 됩니다. 계산에 쓴 서번트: ${m.svt.name}`}>★{m.svt.rarity} 이하 아무 서번트 (코스트 {m.svt.cost})</span> : m.guest ? `고정 출전 NPC${m.role === 'dealer' ? ' (딜러)' : m.role === 'support' ? ' (서포터)' : ' (전투에 쓰지 않음)'}` : m.npc ? `지정 서포트${m.role === 'dealer' ? ' (딜러)' : m.role === 'filler' ? ' (전투에 쓰지 않음)' : ''}` : m.friend ? (m.svt ? `프렌드 ${m.role === 'dealer' ? '(딜러)' : '서포트'}` : '아무 서번트나') : ROLE_KO[m.role]}
-        {m.sub && <b className="sub"> · 교체 투입</b>}{m.swapOut && <b className="sub"> · 오더 체인지로 나감</b>}
+  const member = (m: PartyResult['front'][0], k: number, pos: number) => {
+    const selected = selectedNo !== undefined && m.svt?.no === selectedNo;
+    const any = m.any && !selected;
+    return (
+      <div key={k} className={`slot ${m.friend ? 'friend' : ''}${selected ? ' selected-servant' : ''}`}>
+        <div className="pos">{pos}</div>
+        {any ? <span className="face ph" title={`예: ${m.svt.name}`}>?</span> : m.svt ? <Face src={m.svt.face} name={m.svt.name} /> : <span className="face ph">?</span>}
+        <div className="mname">{m.focus && <b className="bond" title="인연 우선 서번트">★ </b>}{any ? '상관없음' : m.svt ? m.svt.name : '프렌드 (자유)'}</div>
+        <div className="small muted">
+          {any ? <span title={`전투에 쓰지 않는 자리입니다. ${m.counted ? '받는 인연은 누구를 넣어도 같습니다(인연 MAX가 아닌 서번트 기준). ' : '인연을 받지도 올리지도 않습니다. '}코스트 ${m.svt.cost} 이하면 누구든 됩니다. 계산에 쓴 서번트: ${m.svt.name}`}>★{m.svt.rarity} 이하 아무 서번트 (코스트 {m.svt.cost})</span> : m.guest ? `고정 출전 NPC${m.role === 'dealer' ? ' (딜러)' : m.role === 'support' ? ' (서포터)' : ' (전투에 쓰지 않음)'}` : m.npc ? `지정 서포트${m.role === 'dealer' ? ' (딜러)' : m.role === 'filler' ? ' (전투에 쓰지 않음)' : ''}` : m.friend ? (m.svt ? `프렌드 ${m.role === 'dealer' ? '(딜러)' : '서포트'}` : '아무 서번트나') : ROLE_KO[m.role]}
+          {m.sub && <b className="sub"> · 교체 투입</b>}{m.swapOut && <b className="sub"> · 오더 체인지로 나감</b>}
+        </div>
+        {m.svt && !m.friend && !m.guest && !(any && !m.counted) && <div className="small"><b className={m.counted ? 'bond' : 'muted'}>{m.counted ? `+${m.bond.toLocaleString()}` : '인연 MAX'}</b></div>}
+        {m.ev && <div className="small sub" title="이 퀘스트에서 받는 보너스">{[m.ev.power && `위력 ${pctText(m.ev.power)}`, m.ev.bond && `인연 ${pctText(m.ev.bond)}`, m.ev.team && `전원 인연 ${pctText(m.ev.team)}`].filter(Boolean).join(' · ')}</div>}
+        <div className={`slotce ${!m.friend && m.ce && ((r.atkCe && m.ce.ce.no === r.atkCe.ce.no) || (r.eventCe && m.ce.ce.no === EVENT_CE_NO)) ? 'need' : ''}`}>
+          {m.ce ? (
+            <>
+              <Face src={m.ce.ce.face} name={m.ce.ce.name} />
+              <span className="small">{m.ce.ce.name}{m.ce.ce.rarity === 5 && !m.ce.mlb ? ' (미해방)' : ''}</span>
+            </>
+          ) : <span className="small muted">{m.guest ? 'NPC 고정 예장 (인연 효과 없음)' : m.friend && !m.npc ? '인연 예장 없음' : '예장 없음'}</span>}
+        </div>
       </div>
-      {m.svt && !m.friend && !m.guest && !(m.any && !m.counted) && <div className="small"><b className={m.counted ? 'bond' : 'muted'}>{m.counted ? `+${m.bond.toLocaleString()}` : '인연 MAX'}</b></div>}
-      {m.ev && <div className="small sub" title="이 퀘스트에서 받는 보너스">{[m.ev.power && `위력 ${pctText(m.ev.power)}`, m.ev.bond && `인연 ${pctText(m.ev.bond)}`, m.ev.team && `전원 인연 ${pctText(m.ev.team)}`].filter(Boolean).join(' · ')}</div>}
-      <div className={`slotce ${!m.friend && m.ce && ((r.atkCe && m.ce.ce.no === r.atkCe.ce.no) || (r.eventCe && m.ce.ce.no === EVENT_CE_NO)) ? 'need' : ''}`}>
-        {m.ce ? (
-          <>
-            <Face src={m.ce.ce.face} name={m.ce.ce.name} />
-            <span className="small">{m.ce.ce.name}{m.ce.ce.rarity === 5 && !m.ce.mlb ? ' (미해방)' : ''}</span>
-          </>
-        ) : <span className="small muted">{m.guest ? 'NPC 고정 예장 (인연 효과 없음)' : m.friend && !m.npc ? '인연 예장 없음' : '예장 없음'}</span>}
-      </div>
-    </div>
-  );
+    );
+  };
   return (
     <article className="result">
       <div className="rhead" onClick={() => setOpen(!open)}>

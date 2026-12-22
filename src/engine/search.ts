@@ -170,6 +170,8 @@ export interface SearchOutput {
   autoFriendCe?: string | null;
 }
 
+export type ResultServant = Pick<Servant, 'no' | 'name' | 'face'> & { count: number };
+
 /** 주회 서포터로 쓰이는 서번트(도감 번호) */
 export const SUPPORT_NOS = [284, 314, 316, 215, 357, 37, 150, 353, 62, 241, 307, 90, 34, 79, 249];
 
@@ -632,6 +634,10 @@ const tryLineup = (slots: Slot[], mcs: (MysticCode | null)[]): number => {
 
 /** 2단계: 찾은 코어(여러 워커의 몫을 합친 것) 위에서 인연을 최적화해 결과를 만든다. */
 export function finishSearch(parts: CorePart[], pool: PoolEntry[], all: Servant[], stock: CEStock[], quest: QuestData, st: Settings, rel?: Rel): SearchOutput {
+  return prepareSearchResults(parts, pool, all, stock, quest, st, rel).output;
+}
+
+export function prepareSearchResults(parts: CorePart[], pool: PoolEntry[], all: Servant[], stock: CEStock[], quest: QuestData, st: Settings, rel?: Rel) {
   const asked = st;
   ({ pool, all, st } = questRules(pool, all, quest, st));
   const byNo = new Map(pool.map((p) => [p.svt.no, p]));
@@ -669,9 +675,9 @@ export function finishSearch(parts: CorePart[], pool: PoolEntry[], all: Servant[
       if (seen.has(k)) return false;
       seen.add(k);
       return true;
-    }).slice(0, s2.topN);
+    });
   };
-  let results = rank(st);
+  let ranked = rank(st);
   let autoFriendCe: string | null | undefined;
   if (st.friendCeAuto && !st.friendStartNp && (cores.length || coresAtk.length)) {
     // 후보: 조건마다 프렌드가 꼈을 때 수치가 가장 큰 예장 하나씩(조건 없는 % 중에서는 칼데아 티타임), 고정치 하나
@@ -685,26 +691,40 @@ export function finishSearch(parts: CorePart[], pool: PoolEntry[], all: Servant[
     autoFriendCe = null;
     for (const c of byCond.values()) {
       const r = rank({ ...st, friendCe: { no: c.no, mlb: true } });
-      if (r[0] && (!results[0] || (r[0].focus ?? 0) > (results[0].focus ?? 0) || ((r[0].focus ?? 0) === (results[0].focus ?? 0) && r[0].total > results[0].total))) { results = r; autoFriendCe = c.name; }
+      if (r[0] && (!ranked[0] || (r[0].focus ?? 0) > (ranked[0].focus ?? 0) || ((r[0].focus ?? 0) === (ranked[0].focus ?? 0) && r[0].total > ranked[0].total))) { ranked = r; autoFriendCe = c.name; }
     }
   }
   // 보여 줄 결과만, 없어도 클리어되는 스킬을 뺀다. 마술예장·령주 스킬이 하나도 남지 않으면 그 조건도 뗀다.
-  if (rel && quest.waves.length) {
-    const bySim = new Map<SimResult, Core>();
-    for (const c of [...cores, ...coresAtk]) if (!bySim.has(c.sim)) bySim.set(c.sim, c);
-    const done = new Map<SimResult, SimResult>();
-    for (const r of results) {
-      const core = bySim.get(r.sim);
-      if (!core) continue;
-      let t = done.get(r.sim);
-      if (!t) done.set(r.sim, (t = trimSkills(core.lu, quest, rel, { mc: core.mc?.skills, cardNp: st.cardNp, commandSpell: !!core.cs, score: st.score, friendScore: st.friendScore, roll: st.roll, debuff: st.debuff }, r.sim)));
-      r.sim = t;
-      r.turns = t.turns;
-      const ops = t.log.flatMap((x) => x.ops ?? []);
-      const usedCs = t.log.some((x) => x.skills.some((k) => k.skill === COMMAND_SPELL_NAME));
-      if (r.cs && !usedCs) r.cs = undefined;
-      const masterUses = ops.filter((o) => o[0] === 's' && o[1] === -1).length - (usedCs ? 1 : 0);
-      if (r.mc && !masterUses && !ops.some((o) => o[0] === 'x')) r.mc = undefined;
+  const bySim = new Map<SimResult, Core>();
+  const rankedSims = new Set(ranked.map((r) => r.sim));
+  for (const c of [...cores, ...coresAtk]) if (rankedSims.has(c.sim) && !bySim.has(c.sim)) bySim.set(c.sim, c);
+  const trimmed = new Map<SimResult, SimResult>();
+  const display = (rows: PartyResult[]) => rows.slice(0, st.topN).map((r) => {
+    if (!rel || !quest.waves.length) return r;
+    const core = bySim.get(r.sim);
+    if (!core) return r;
+    let t = trimmed.get(r.sim);
+    if (!t) trimmed.set(r.sim, (t = trimSkills(core.lu, quest, rel, { mc: core.mc?.skills, cardNp: st.cardNp, commandSpell: !!core.cs, score: st.score, friendScore: st.friendScore, roll: st.roll, debuff: st.debuff }, r.sim)));
+    const ops = t.log.flatMap((x) => x.ops ?? []);
+    const usedCs = t.log.some((x) => x.skills.some((k) => k.skill === COMMAND_SPELL_NAME));
+    const masterUses = ops.filter((o) => o[0] === 's' && o[1] === -1).length - (usedCs ? 1 : 0);
+    return { ...r, sim: t, turns: t.turns, cs: usedCs ? r.cs : undefined, mc: masterUses || ops.some((o) => o[0] === 'x') ? r.mc : undefined };
+  });
+  const results = display(ranked);
+  // 화면에 처음 보이는 순위에 관계없이, 확정 편성에 들어간 서번트마다 후보를 모아 둔다.
+  const byServant = new Map<number, { servant: ResultServant; matches: PartyResult[] }>();
+  for (const r of ranked) {
+    const seen = new Set<number>();
+    for (const { svt } of [...r.front, ...r.back]) {
+      if (!svt || seen.has(svt.no)) continue;
+      seen.add(svt.no);
+      let group = byServant.get(svt.no);
+      if (!group) {
+        group = { servant: { no: svt.no, name: svt.name, face: svt.face, count: 0 }, matches: [] };
+        byServant.set(svt.no, group);
+      }
+      group.servant.count++;
+      if (group.matches.length < st.topN) group.matches.push(r);
     }
   }
   const feasible = cores.length + coresAtk.length;
@@ -722,7 +742,12 @@ export function finishSearch(parts: CorePart[], pool: PoolEntry[], all: Servant[
   }
   if (noOc) note = [note, '오더 체인지를 켰지만 고른 마술예장에 오더 체인지가 없어 쓰지 않았습니다. 마술예장을 자동 선택으로 두거나 전투복·결전용 제복을 고르세요.'].filter(Boolean).join(' ');
   const fail = bestFail as CorePart['bestFail'];
-  return { results, simulated, feasible, bestFail: feasible || !fail ? null : { names: fail.names, sim: fail.sim }, note, autoFriendCe, autoMc: parts[0]?.autoMc };
+  const output: SearchOutput = { results, simulated, feasible, bestFail: feasible || !fail ? null : { names: fail.names, sim: fail.sim }, note, autoFriendCe, autoMc: parts[0]?.autoMc };
+  return {
+    output,
+    servants: [...byServant.values()].map((g) => g.servant),
+    forServant: (no: number) => display(byServant.get(no)?.matches ?? []),
+  };
 }
 
 // ---------------------------------------------------------------- 인연 포인트 최적화
