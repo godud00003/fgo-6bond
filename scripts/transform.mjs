@@ -46,6 +46,7 @@ export function koNames(files) {
   for (const s of files['KR_basic_svt.json'] || []) ko.svt[s.id] = s.name;
   for (const s of files['KR_nice_servant.json'] || []) {
     for (const k of s.skills || []) ko.skill[k.id] = k.name;
+    for (const a of s.appendPassive || []) if (a.num === 102 && a.skill) ko.skill[a.skill.id] = a.skill.name;
     for (const n of s.noblePhantasms || []) ko.np[n.id] = n.name;
   }
   for (const c of files['ce.json'] || []) {
@@ -938,6 +939,11 @@ export function transform(raw, now) {
       }
     }
     const g = s.atkGrowth;
+    const append = s.appendPassive?.find((p) => p.num === 102)?.skill;
+    const append3 = append && {
+      name: ko('skill', append.id, append.name),
+      attack: append.functions.map((f) => compactFn(f, 10)).filter((f) => f?.b?.some((b) => b.t === 'upAtk')),
+    };
     servants.push({
       ...(bp ? { bp } : {}),
       id: s.id, no: s.collectionNo, name: ko('svt', s.id, s.name), cls: s.className, rarity: s.rarity, cost: s.cost,
@@ -945,6 +951,7 @@ export function transform(raw, now) {
       atk: { 1: g[0], max: g[s.lvMax - 1], 100: g[99], 120: g[119] },
       // 레벨별 ATK(1~120). 레벨만 아는 데이터(Chaldea 백업)에서 정확한 ATK를 구하는 데 쓴다.
       growth: g.slice(0, 120),
+      ...(append3 ? { append3 } : {}),
       skills, np, passive, ...(alt ? { alt } : {}), ...(npAlts.length ? { npAlts: npAlts.map(({ id, ...x }) => x) } : {}), ...(npTo ? { npTo } : {}), ...(npNext ? { npNext } : {}), ...(skTo ? { skTo } : {}), ...(aura.length ? { aura } : {}), ...(evb.length ? { evb } : {}),
       face: s.extraAssets?.faces?.ascension?.['1'] || '',
     });

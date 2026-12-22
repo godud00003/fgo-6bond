@@ -1591,8 +1591,11 @@ function initState(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra 
   setLabels(front);
   for (const a of s.actors) applyPassive(s, a, a.cfg.svt.passive);
   for (const a of s.bench) applyPassive(s, a, a.cfg.svt.passive, false);
-  // 이벤트 예장의 공격 위력 UP(이벤트 특공): 조건 없이 전투 내내 걸린다
   for (const a of [...s.actors, ...s.bench]) {
+    // 어펜드 3 공격 적성은 정해진 상대 클래스에만 적용되는 공격력 UP이다.
+    const lv = a.cfg.append3Lv ?? 0;
+    if (lv > 0) for (const fn of a.cfg.svt.append3?.attack ?? []) applyFn(s, a, fn, lv - 1, a);
+    // 이벤트 예장의 공격 위력 UP(이벤트 특공): 조건 없이 전투 내내 걸린다
     if (a.cfg.power) applyFn(s, a, { t: 'addStateShort', tg: 'self', sv: { Rate: 1000, Turn: -1, Count: -1, Value: a.cfg.power }, b: [{ t: 'upDamage' }] }, 0, a);
   }
   // 버프 부여 성공률을 깎는 패시브는 전투가 시작된 뒤에 쓰는 스킬·보구부터 적용한다(위의 패시브 부여에는 걸지 않는다)

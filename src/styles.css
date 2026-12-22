@@ -91,6 +91,8 @@ progress { flex: 1 1 160px; height: 10px; }
 .rname { display: flex; gap: 8px; align-items: center; cursor: pointer; }
 .rctl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
 .rctl select { padding: 2px 6px; }
+.roster-controls { display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rctl .roster-fou { width: 5.5em; padding: 2px 6px; }
 .celist { display: grid; gap: 6px; }
 .cerow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
 .cerow input[type='number'] { width: 60px; padding: 2px 6px; }

@@ -9,7 +9,7 @@ import type { CEStock, CorePart, PartyResult, PoolEntry, SearchOutput, Settings 
 import type { BondCE, EnemyDef, MysticCode,QuestData, Rel, Servant, War } from './engine/types.ts';
 
 type Data = Dataset;
-import { boardScore, importLogin, raiseTo90, type Roster, type RosterEntry, type Stock } from './engine/importLogin.ts';
+import { boardScore, importLogin, raiseTo90, rosterAtk, rosterGrand, rosterReload, rosterStartNp, type Roster, type RosterEntry, type Stock } from './engine/importLogin.ts';
 
 interface Prefs {
   /** 이벤트 예장(딜러용): 시작 NP(10000 = 100%), 공격 위력 UP(천분율), 가진 장수 */
@@ -176,7 +176,7 @@ function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Regio
         </nav>
       </header>
       <div hidden={tab !== 'party'}><PartyTab region={region} data={data} roster={roster} stock={stock} prefs={prefs} setPrefs={setPrefs} /></div>
-      {tab === 'roster' && <RosterTab region={region} data={data} roster={roster} setRoster={setRoster} onLogin={onLogin} />}
+      {tab === 'roster' && <RosterTab region={region} data={data} roster={roster} setRoster={setRoster} onLogin={onLogin} fouDefault={prefs.fou} />}
       {tab === 'ce' && <CETab data={data} stock={stock} setStock={setStock} />}
       <footer className="muted">
         게임 데이터: Atlas Academy ({region === 'KR' ? '서번트·예장·퀘스트는 한국 서버, 적 구성은 같은 퀘스트의 일본 서버 데이터' : '일본 서버'}).
@@ -203,8 +203,11 @@ function buildPool(data: Data, roster: Roster, prefs: Prefs): PoolEntry[] {
       svt: stage ? { ...svt, traits: stage } : svt, npLv: useOwn ? r.npLv : npDefault, skillLv: useOwn && !prefs.maxSkill ? r.skillLv : 10,
       skillLvs: useOwn && !prefs.maxSkill ? r.skills : undefined,
       // 육성 가정: 어펜드 2(시작 NP 20%)와 어펜드 5 Lv10(재장전 3회)을 연 것으로 본다
-      startNp: !useOwn ? undefined : prefs.maxAppend ? Math.max(r.startNp ?? 0, 2000) : r.startNp, reload: !useOwn ? undefined : prefs.maxAppend ? 3 : r.reload,
-      atk: up ? up.atk : useOwn && r.atk ? r.atk : svt.atk[useOwn ? r.lv : 'max'] + prefs.fou, weight: useOwn && (r.bondMax || r.bond15) ? 0 : 1, bond15: useOwn && !!r.bond15,
+      startNp: !useOwn ? undefined : prefs.maxAppend ? 2000 : rosterStartNp(r),
+      reload: !useOwn ? undefined : prefs.maxAppend ? 3 : rosterReload(r),
+      append3Lv: useOwn ? r.append3Lv : undefined,
+      atk: up?.atk ?? (useOwn ? rosterAtk(svt, r, prefs.fou) : svt.atk.max + prefs.fou),
+      weight: useOwn && (r.bondMax || r.bond15) ? 0 : 1, bond15: useOwn && !!r.bond15,
       bondLv: useOwn ? bondLvOf(r) : 0,
     });
   }
@@ -685,8 +688,8 @@ function raiseList(r: PartyResult, roster: Roster, prefs: Prefs): { name: string
       if (lv.some((x) => x < 10)) todo.push(`스킬 ${lv.join('/')} → 10/10/10`);
     }
     if (prefs.maxAppend) {
-      if ((ro.startNp ?? (prefs.append2 ? 2000 : 0)) < 2000) todo.push('어펜드 2 (시작 NP 20%)');
-      if ((ro.reload ?? ((prefs.append5 ?? true) ? 3 : 0)) < 3) todo.push('어펜드 5 Lv10');
+      if ((rosterStartNp(ro) ?? (prefs.append2 ? 2000 : 0)) < 2000) todo.push('어펜드 2 (시작 NP 20%)');
+      if ((rosterReload(ro) ?? ((prefs.append5 ?? true) ? 3 : 0)) < 3) todo.push('어펜드 5 Lv10');
     }
     const up = prefs.maxLevel ? raiseTo90(m.svt, ro, prefs.fou) : null;
     if (up) todo.push(`레벨 ${up.level} → 90${up.grails ? ` (성배 ${up.grails}개)` : ''}`);
@@ -780,9 +783,23 @@ function Result({ r, rank, base, wait, raise }: { r: PartyResult; rank: number; 
 // ------------------------------------------------------------------ 내 서번트
 
 const NEW_ENTRY: RosterEntry = { owned: true, npLv: 1, lv: 'max', skillLv: 10, bondMax: false, bond15: false };
+const SKILL_LEVELS = Array.from({ length: 10 }, (_, i) => i + 1);
 
-function RosterTab({ region, data, roster, setRoster, onLogin }: {
+function SkillLevelSelect({ value, onChange, append, fallback }: {
+  value?: number; onChange: (v: number | undefined) => void; append?: boolean; fallback?: string;
+}) {
+  return (
+    <select value={value ?? ''} onChange={(e) => onChange(e.target.value === '' ? undefined : Number(e.target.value))}>
+      {fallback && <option value="">{fallback}</option>}
+      {append && <option value={0}>미개방</option>}
+      {SKILL_LEVELS.map((lv) => <option key={lv} value={lv}>Lv{lv}</option>)}
+    </select>
+  );
+}
+
+function RosterTab({ region, data, roster, setRoster, onLogin, fouDefault }: {
   region: Region; data: Data; roster: Roster; setRoster: (v: Roster | ((p: Roster) => Roster)) => void; onLogin: (f: File) => Promise<string>;
+  fouDefault: number;
 }) {
   const loginFile = useRef<HTMLInputElement>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -798,6 +815,16 @@ function RosterTab({ region, data, roster, setRoster, onLogin }: {
     (!q || s.name.includes(q)) && (!cls || s.cls === cls) && (!onlyOwned || roster[s.no]?.owned));
   const upd = (no: number, patch: Partial<RosterEntry>) =>
     setRoster((r) => ({ ...r, [no]: { ...NEW_ENTRY, ...r[no], ...patch } }));
+  const setSkill = (no: number, index: number, level: number) => setRoster((prev) => {
+    const r = prev[no];
+    const skills = [0, 1, 2].map((i) => i === index ? level : (r.skills?.[i] ?? r.skillLv));
+    return { ...prev, [no]: { ...r, skills, skillLv: Math.min(...skills) } };
+  });
+  const setFou = (s: Servant, r: RosterEntry, value: string) => {
+    const fou = value === '' ? undefined : Math.max(0, Math.min(2000, Math.round(Number(value))));
+    const atk = r.atk !== undefined && r.fou !== undefined && fou !== undefined ? r.atk + fou - r.fou : undefined;
+    upd(s.no, { fou, atk, grand: rosterGrand(s, r) });
+  };
   const exportJson = () => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(roster)], { type: 'application/json' }));
@@ -843,22 +870,36 @@ function RosterTab({ region, data, roster, setRoster, onLogin }: {
                 </label>
                 {r?.owned && (
                   <div className="rctl small">
+                    <span className="imported">ATK {rosterAtk(s, r, fouDefault).toLocaleString()}{r.bond !== undefined ? ` · 인연 ${r.bond}` : ''}</span>
                     <label>보구 <NumSel v={r.npLv} on={(v) => upd(s.no, { npLv: v })} /></label>
-                    {r.atk !== undefined && (
-                      <span className="imported">
-                        Lv {r.level} · ATK {r.atk.toLocaleString()}{r.skills ? ` · 스킬 ${r.skills.join('/')}` : ''} · 시작 NP {(r.startNp ?? 0) / 100}%{r.reload ? ` · 재장전 ${r.reload}회` : ''}{r.bond !== undefined ? ` · 인연 ${r.bond}` : ''}
-                      </span>
-                    )}
                     <label>레벨
-                      <select value={r.lv} onChange={(e) => upd(s.no, { lv: e.target.value as RosterEntry['lv'], atk: undefined, level: undefined })}>
+                      <select value={r.level === undefined ? r.lv : 'imported'} onChange={(e) => upd(s.no, { lv: e.target.value as RosterEntry['lv'], atk: undefined, level: undefined, grand: rosterGrand(s, r) })}>
+                        {r.level !== undefined && <option value="imported" disabled>가져온 Lv{r.level}</option>}
                         <option value="max">기본 최대</option><option value="100">100</option><option value="120">120</option>
                       </select>
                     </label>
-                    <label>스킬
-                      <select value={r.skillLv} onChange={(e) => upd(s.no, { skillLv: Number(e.target.value), skills: undefined })}>
-                        {[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>{n}</option>)}
-                      </select>
+                    <label title="금포우 포함 ATK 증가량. 비우면 조건 탭의 기본값을 씁니다.">포우 ATK
+                      <input type="number" className="roster-fou" min={0} max={2000} step={1} placeholder={String(fouDefault)}
+                        value={r.fou ?? ''} onChange={(e) => setFou(s, r, e.target.value)} />
                     </label>
+                    <label className="check" title="관위 지정 시 ATK +1,000"><input type="checkbox" checked={rosterGrand(s, r)}
+                      onChange={(e) => upd(s.no, { grand: e.target.checked })} /> 그랜드</label>
+                    <div className="roster-controls">
+                      {[0, 1, 2].map((i) => (
+                        <label key={i}>스킬 {i + 1} <SkillLevelSelect value={r.skills?.[i] ?? r.skillLv} onChange={(lv) => setSkill(s.no, i, lv ?? 1)} /></label>
+                      ))}
+                    </div>
+                    <div className="roster-controls">
+                      <label title="마력장전 · 시작 NP">어펜드 2 <SkillLevelSelect append value={r.append2Lv}
+                        fallback={r.startNp === undefined ? '조건 설정' : `기존 NP ${r.startNp / 100}%`} onChange={(append2Lv) => upd(s.no, { append2Lv })} /></label>
+                      <label title={s.append3?.name}>어펜드 3 <SkillLevelSelect append value={r.append3Lv ?? 0}
+                        onChange={(append3Lv) => upd(s.no, { append3Lv })} /></label>
+                      <label title="스킬 재장전">어펜드 5 <SkillLevelSelect append value={r.append5Lv}
+                        fallback={r.reload === undefined ? '조건 설정' : `기존 ${r.reload}회`} onChange={(append5Lv) => upd(s.no, { append5Lv })} /></label>
+                    </div>
+                    {s.append3 && !!r.append3Lv && (
+                      <span className="imported">{s.append3.name}{!s.append3.attack.length && ' · 보구 대미지 영향 없음'}</span>
+                    )}
                     {s.asc && (
                       <label title="이 서번트는 영기재림 단계(모습)에 따라 특성이 달라져 조건부 인연 예장 적용 여부가 바뀝니다">모습
                         <select value={r.asc ?? 4} onChange={(e) => upd(s.no, { asc: Number(e.target.value) })}>

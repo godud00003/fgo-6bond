@@ -5,7 +5,7 @@ import type { ActorCfg, BondCE, ClassScore, MysticCode, QuestData, Rel, Servant,
 export interface PoolEntry {
   svt: Servant; npLv: number; skillLv: number; atk: number; weight: number; bond15?: boolean;
   /** 스킬별 레벨, 서번트별 시작 NP(없으면 공통 설정) */
-  skillLvs?: number[]; startNp?: number;
+  skillLvs?: number[]; startNp?: number; append3Lv?: number;
   /** 어펜드 스킬 5(스킬 재장전) 횟수(없으면 공통 설정) */
   reload?: number;
   /** 인연 레벨(알 때만). 인연 랭크 조건이 붙은 이벤트 보너스 판정에 쓴다. */
@@ -303,7 +303,7 @@ export function findCores(
   // 이벤트 보너스의 공격 위력 UP: 전투 내내 걸린 것으로 본다(고정 출전 NPC와 지정 서포트에는 적용하지 않는다)
   const evPower = (s: Servant, rank = 0) => { const v = eventBonusOf(s, quest, st.eventAt, rank).power; return v ? { power: v } : {}; };
   const cfg = (p: PoolEntry, role: 'dealer' | 'support', plusAtk = 0): ActorCfg =>
-    ({ svt: p.svt, npLv: p.npLv, skillLv: p.skillLv, skillLvs: p.skillLvs, atk: p.atk + (p.guest ? 0 : plusAtk), startNp: p.startNp ?? st.startNp, reload: p.reload ?? st.reload ?? 0, role, npc: p.guest || undefined, ...(p.guest ? {} : evPower(p.svt, p.bondLv)) });
+    ({ svt: p.svt, npLv: p.npLv, skillLv: p.skillLv, skillLvs: p.skillLvs, atk: p.atk + (p.guest ? 0 : plusAtk), startNp: p.startNp ?? st.startNp, reload: p.reload ?? st.reload ?? 0, append3Lv: p.append3Lv, role, npc: p.guest || undefined, ...(p.guest ? {} : evPower(p.svt, p.bondLv)) });
   /** 프렌드의 ATK(포우 제외): 레벨 90 이하 설정이면 기본 최대 레벨, 그보다 높으면 그 레벨의 수치(레벨별 표가 없으면 100·120 수치 중 낮은 쪽) */
   const fLv = st.friendLv ?? 90;
   const lentAtk = (s: Servant): number =>
@@ -390,7 +390,7 @@ export function findCores(
 
   /** 전투 결과를 가르는 육성 상태(값이 클수록 유리): 시작 NP, 스킬 재장전, 스킬 레벨, 보구 레벨, (공격 보구면) ATK */
   const specOf = (c: ActorCfg): number[] =>
-    [c.startNp, c.reload ?? 0, ...[0, 1, 2].map((i) => c.skillLvs?.[i] ?? c.skillLv), c.npLv, c.power ?? 0, ...(c.svt.np?.dmg || c.svt.npTo || c.svt.npNext || c.svt.skTo?.np.dmg ? [c.atk] : [])];
+    [c.startNp, c.reload ?? 0, ...[0, 1, 2].map((i) => c.skillLvs?.[i] ?? c.skillLv), c.npLv, c.append3Lv ?? 0, c.power ?? 0, ...(c.svt.np?.dmg || c.svt.npTo || c.svt.npNext || c.svt.skTo?.np.dmg ? [c.atk] : [])];
   // 클래스 스코어가 내 서번트와 프렌드에서 다르면 육성 상태가 같아도 결과가 다를 수 있다
   const scoreDiff = JSON.stringify(st.score ?? null) !== JSON.stringify(st.friendScore ?? null);
 

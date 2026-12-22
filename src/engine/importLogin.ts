@@ -4,16 +4,18 @@ import type { BondCE, ClassBoard, Servant } from './types.ts';
 
 export interface RosterEntry {
   owned: boolean; npLv: number; lv: 'max' | '100' | '120'; skillLv: number; bondMax: boolean; bond15?: boolean;
-  /** 게임에서 가져온 실제 ATK(포우 강화 포함). 있으면 레벨·포우 설정 대신 이 값을 쓴다. */
+  /** 가져온 ATK(포우 강화 포함). 로그인 값에 관위 보너스가 있으면 중복 적용하지 않는다. */
   atk?: number;
-  /** 포우 ATK 강화량. 레벨 1 고정 퀘스트에서 레벨 1 ATK에 더한다. */
+  /** 금포우를 포함한 포우 ATK 강화량(0~2,000). */
   fou?: number;
   /** 스킬 1~3의 레벨. 있으면 skillLv 대신 쓴다. */
   skills?: number[];
-  /** 어펜드 스킬 5(스킬 재장전) 횟수: 스킬을 처음 쓸 때 쿨타임 1 감소(Lv1~5 1회, Lv6~9 2회, Lv10 3회). 없으면 조건 탭의 설정을 따른다. */
+  /** 어펜드 레벨 0은 미개방. 2·5가 없으면 기존 저장값 또는 조건 탭의 설정을 따른다. */
+  append2Lv?: number; append3Lv?: number; append5Lv?: number;
+  /** 예전 저장 데이터의 어펜드 5 재장전 횟수와 어펜드 2 시작 NP. */
   reload?: number;
-  /** 어펜드 스킬 2로 얻는 시작 NP (10000 = 100%). 없으면 조건 탭의 설정을 따른다. */
   startNp?: number;
+  grand?: boolean;
   /** 편성 화면에 보이는 영기재림 단계(0~4). 단계별로 특성이 다른 서번트의 판정에 쓴다. */
   asc?: number;
   /** 표시용: 실제 레벨, 인연 레벨 */
@@ -31,6 +33,11 @@ export interface LoginImport {
 
 // 어펜드 스킬 2(마력장전) 레벨별 시작 NP(%)
 const APPEND2 = [10, 11, 12, 13, 14, 15, 16, 17, 18, 20];
+export const rosterStartNp = (r: RosterEntry) => r.append2Lv === undefined ? r.startNp : (APPEND2[r.append2Lv - 1] ?? 0) * 100;
+export const rosterReload = (r: RosterEntry) => {
+  const lv = r.append5Lv;
+  return lv === undefined ? r.reload : lv >= 10 ? 3 : lv >= 6 ? 2 : lv >= 1 ? 1 : 0;
+};
 
 interface UserSvt {
   id: number; svtId: number; lv: number; atk: number; adjustAtk?: number; limitCount: number; dispLimitCount?: number;
@@ -62,14 +69,9 @@ export function importLogin(text: string, servants: Servant[], ces: BondCE[], bo
   if (!rows.length) throw new Error('보유 서번트 목록(userSvt)이 없습니다. 게임 로그인 응답 파일인지 확인하세요.');
 
   const collection = new Map<number, any>((tables.userSvtCollection ?? []).map((c: any) => [c.svtId, c]));
-  const appendByUserSvt = new Map<number, number>();
-  const append5ByUserSvt = new Map<number, number>();
+  const appends = new Map<number, Map<number, number>>();
   for (const a of tables.userSvtAppendPassiveSkillLv ?? []) {
-    const i = (a.appendPassiveSkillNums ?? []).indexOf(101);
-    if (i >= 0) appendByUserSvt.set(a.userSvtId, a.appendPassiveSkillLvs?.[i] ?? 0);
-    // 어펜드 스킬 5(스킬 재장전)는 번호 104
-    const k = (a.appendPassiveSkillNums ?? []).indexOf(104);
-    if (k >= 0) append5ByUserSvt.set(a.userSvtId, a.appendPassiveSkillLvs?.[k] ?? 0);
+    appends.set(a.userSvtId, new Map((a.appendPassiveSkillNums ?? []).map((num: number, i: number) => [num, a.appendPassiveSkillLvs?.[i] ?? 0])));
   }
 
   const svtById = new Map(servants.map((s) => [s.id, s]));
@@ -97,15 +99,14 @@ export function importLogin(text: string, servants: Servant[], ces: BondCE[], bo
     const col = collection.get(u.svtId);
     const bond: number = col?.friendshipRank ?? 0;
     const bondCap = Math.min(15, 10 + (col?.friendshipExceedCount ?? 0));
-    const appendLv = appendByUserSvt.get(u.id) ?? 0;
+    const append = appends.get(u.id);
     roster[no] = {
       owned: true, npLv: Math.max(1, Math.min(5, u.treasureDeviceLv1)),
       lv: u.lv >= 120 ? '120' : u.lv >= 100 ? '100' : 'max',
       skillLv: Math.min(u.skillLv1, u.skillLv2, u.skillLv3), skills: [u.skillLv1, u.skillLv2, u.skillLv3],
       atk: u.atk, fou: (u.adjustAtk ?? 0) * 10, level: u.lv, bond,
       asc: u.dispLimitCount !== undefined && u.dispLimitCount >= 0 && u.dispLimitCount <= 4 ? u.dispLimitCount : undefined,
-      startNp: appendLv > 0 ? APPEND2[Math.min(appendLv, 10) - 1] * 100 : 0,
-      reload: ((lv) => (lv >= 10 ? 3 : lv >= 6 ? 2 : lv >= 1 ? 1 : 0))(append5ByUserSvt.get(u.id) ?? 0),
+      append2Lv: append?.get(101) ?? 0, append3Lv: append?.get(102) ?? 0, append5Lv: append?.get(104) ?? 0,
       bondMax: bond >= bondCap, bond15: bond >= 15,
     };
   }
@@ -159,6 +160,23 @@ function atkAt(svt: Servant, lv: number, maxLv: number): number {
   return svt.atk[120];
 }
 
+const GRAND_ATK = 1000;
+// 로그인 ATK가 성장표와 포우의 합보다 정확히 1,000 높으면 이미 관위 보너스를 포함한다.
+function grandInImportedAtk(svt: Servant, r: RosterEntry): boolean {
+  const base = r.level === undefined ? undefined : svt.growth?.[r.level - 1];
+  return base !== undefined && r.fou !== undefined && r.atk === base + r.fou + GRAND_ATK;
+}
+
+export const rosterGrand = (svt: Servant, r: RosterEntry) => r.grand ?? grandInImportedAtk(svt, r);
+
+export function rosterAtk(svt: Servant, r: RosterEntry, fouDefault: number): number {
+  const maxLv = (ASC_CAP[svt.rarity] ?? ASC_CAP[3])[4];
+  const base = r.atk === undefined
+    ? (r.level === undefined ? svt.atk[r.lv] : atkAt(svt, r.level, maxLv)) + (r.fou ?? fouDefault)
+    : r.atk - (grandInImportedAtk(svt, r) ? GRAND_ATK : 0);
+  return base + (rosterGrand(svt, r) ? GRAND_ATK : 0);
+}
+
 /**
  * 육성 가정 "레벨 90": 등록한 서번트가 Lv90 미만이면 Lv90까지 올렸을 때의 ATK(포우 포함)와
  * 지금 레벨, 더 필요한 성배 수를 돌려준다. 이미 Lv90 이상이면 null.
@@ -171,7 +189,7 @@ export function raiseTo90(svt: Servant, r: RosterEntry, fouDefault: number): { l
   let cap = maxLv, grails = 0;
   while (cap < level) cap = grailLevel(cap, 1);
   for (; cap < 90; grails++) cap = grailLevel(cap, 1);
-  return { level, atk: atkAt(svt, 90, maxLv) + (r.fou ?? fouDefault), grails };
+  return { level, atk: atkAt(svt, 90, maxLv) + (r.fou ?? fouDefault) + (rosterGrand(svt, r) ? GRAND_ATK : 0), grails };
 }
 
 /**
@@ -201,14 +219,13 @@ function importChaldea(json: any, servants: Servant[], ces: BondCE[], boards: Cl
     const append: number[] = cur.appendSkills ?? [];
     const bond: number = st.bond ?? 0;
     const bondCap: number = cur.bondLimit ?? 10;
-    const a5 = append[4] ?? 0;
     roster[svt.no] = {
       owned: true, npLv: Math.max(1, Math.min(5, cur.npLv ?? 1)),
       lv: level >= 120 ? '120' : level >= 100 ? '100' : 'max',
       skillLv: Math.min(...skills), skills,
       atk: atkAt(svt, level, maxLv) + fou, fou, level, bond, asc,
-      startNp: (append[1] ?? 0) > 0 ? APPEND2[Math.min(append[1], 10) - 1] * 100 : 0,
-      reload: a5 >= 10 ? 3 : a5 >= 6 ? 2 : a5 >= 1 ? 1 : 0,
+      append2Lv: append[1] ?? 0, append3Lv: append[2] ?? 0, append5Lv: append[4] ?? 0,
+      grand: st.grandSvt === true,
       bondMax: bond >= bondCap, bond15: bond >= 15,
     };
   }

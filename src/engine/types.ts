@@ -108,6 +108,8 @@ export interface Servant {
   /** 레벨별 ATK(색인 0 = Lv1). 예전 데이터에는 없을 수 있다. */
   growth?: number[];
   skills: Skill[]; np: NP | null; passive: Fn[]; face: string;
+  /** 이름(내성형 포함)과 대상 클래스 조건이 붙은 공격 적성 효과 */
+  append3?: { name: string; attack: Fn[] };
   /**
    * 변신 전 시작 모습(멜뤼진·프톨레마이오스의 제1·2단계)의 스킬·보구. 기본 모습(제3단계)과 같은 스킬은 null이다.
    * 이 모습의 변신 스킬(효과 transformServant)을 쓰면 기본 모습의 스킬·보구로 바뀐다.
@@ -197,6 +199,7 @@ export interface ActorCfg {
   ev?: boolean; power?: number;
   /** 어펜드 스킬 5(스킬 재장전)의 남은 횟수: 스킬을 처음 쓸 때 쿨타임이 1 줄어든다(스킬마다 1회) */
   reload?: number;
+  append3Lv?: number;
   /** 후열에서 시작한다. 전열이 퇴장하거나 오더 체인지를 쓰면 들어온다. */
   bench?: boolean;
   /** 오더 체인지로 내보낼 서번트. 스킬을 다 쓴 뒤 후열 선두와 바꾼다. */

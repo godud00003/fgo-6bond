@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { importLogin, rosterAtk, rosterGrand, rosterReload, rosterStartNp, type RosterEntry } from '../src/engine/importLogin.ts';
+import { findCores, finishSearch, type Settings } from '../src/engine/search.ts';
+import { simulate } from '../src/engine/sim.ts';
+import type { ActorCfg, Fn, QuestData, Rel, Servant } from '../src/engine/types.ts';
+
+const servants: Servant[] = JSON.parse(fs.readFileSync(new URL('../public/data/servants.json', import.meta.url), 'utf8'));
+const artoria = servants.find((s) => s.no === 2)!;
+const entry: RosterEntry = { owned: true, npLv: 1, lv: '100', skillLv: 10, bondMax: false };
+const lv100 = artoria.atk[100];
+
+assert.equal(rosterAtk(artoria, { ...entry, fou: 1900, grand: true }, 1000), lv100 + 2900);
+const old = { ...entry, startNp: 1400, reload: 2 };
+assert.equal(rosterStartNp(old), 1400);
+assert.equal(rosterReload(old), 2);
+assert.equal(rosterStartNp({ ...old, append2Lv: 7 }), 1600);
+assert.equal(rosterStartNp({ ...old, append2Lv: 0 }), 0);
+assert.equal(rosterReload({ ...old, append5Lv: 10 }), 3);
+
+const login = importLogin(JSON.stringify({
+  userSvt: [{ id: 1, svtId: artoria.id, lv: 100, atk: lv100 + 2500, adjustAtk: 150, skillLv1: 2, skillLv2: 6, skillLv3: 10, treasureDeviceLv1: 1 }],
+  userSvtAppendPassiveSkillLv: [{ userSvtId: 1, appendPassiveSkillNums: [104, 102, 101], appendPassiveSkillLvs: [8, 10, 7] }],
+}), servants, []);
+const imported = login.roster[artoria.no];
+assert.deepEqual([imported.skills, imported.append2Lv, imported.append3Lv, imported.append5Lv], [[2, 6, 10], 7, 10, 8]);
+assert.equal(rosterGrand(artoria, imported), true);
+assert.equal(rosterAtk(artoria, imported, 1000), lv100 + 2500);
+assert.equal(rosterAtk(artoria, { ...imported, grand: false }, 1000), lv100 + 1500);
+
+const chaldea = importLogin(JSON.stringify({
+  users: [{ servants: { [artoria.no]: { grandSvt: true, cur: { favorite: true, ascension: 4, grail: 5, appendSkills: [0, 1, 9, 0, 6] } } } }],
+}), servants, []);
+const fromBackup = chaldea.roster[artoria.no];
+assert.equal(fromBackup.append3Lv, 9);
+assert.equal(rosterAtk(artoria, fromBackup, 1000), lv100 + 1000);
+
+const atkBuff: Fn = { t: 'addStateShort', tg: 'self', sv: { Rate: 1000, Turn: -1, Count: -1, Value: 200 }, b: [{ t: 'upAtk' }] };
+const dealer: Servant = {
+  ...artoria, skills: [], passive: [atkBuff],
+  np: { ...artoria.np!, fn: artoria.np!.fn.filter((f) => f.t === 'damageNp') },
+};
+const actor: ActorCfg = { svt: dealer, npLv: 1, skillLv: 10, atk: 10000, startNp: 10000, role: 'dealer' };
+const rel: Rel = { classRelation: {}, classAttack: {}, attribute: {} };
+const rider = { name: 'Target', cls: 'rider', attr: 'human', traits: [103], tdRate: 1000, deckId: 1, bars: [19000] };
+const caster = { ...rider, name: 'Other class', cls: 'caster', traits: [104], deckId: 2, bars: [1000] };
+const quest: QuestData = { id: 1, phase: 1, name: 'Append test', bond: 100, ap: 1, fieldTraits: [], waves: [[rider, caster]], warnings: [] };
+
+for (const [level, hit] of [[0, 16560], [1, 19320], [5, 19872], [10, 20700]]) {
+  const sim = simulate([{ ...actor, append3Lv: level }], quest, rel, { maxTurns: 1, roll: 1, mode: 'lazy' });
+  const damage = sim.log[0].nps[0].hits.map((h) => h.dmg);
+  assert.equal(damage[0], hit);
+  assert.equal(damage[1], 16560);
+}
+
+const defensive = servants.find((s) => s.no === 97)!.append3!;
+assert.equal(defensive.attack.length, 0);
+const settings: Settings = { maxTurns: 1, costCap: 112, roll: 1, startNp: 10000, friendCe: null, topN: 5, teapot: 1, allowDup: false };
+for (const [append3Lv, clears] of [[0, false], [10, true]] as const) {
+  const pool = [{ svt: dealer, npLv: 1, skillLv: 10, atk: 10000, weight: 1, append3Lv }];
+  const parts = [0, 1].map((index) => findCores(pool, [dealer], [], quest, rel, settings, undefined, { index, count: 2 }));
+  assert.equal(finishSearch(parts, pool, [dealer], [], quest, settings, rel).results.length > 0, clears);
+}
+console.log('Roster import, ATK and append skill damage checks passed.');
