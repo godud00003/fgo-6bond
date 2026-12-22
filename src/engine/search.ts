@@ -78,7 +78,7 @@ export interface Settings {
   eventCe?: { np: number; power: number; count: number; cost: number } | null;
   /**
    * 인연 예장 대신 끼우는 이벤트 예장의 등급별 장수. 효과와 ATK는 0으로 보고 예장 칸과 코스트만 차지한다.
-   * 남는 칸에는 인연 예장을 넣는다. 전부 0이면 모든 칸을 인연 예장으로 채운다. eventCe와는 별개의 칸이다.
+   * 딜러용 이벤트 예장은 ★5 장수에 우선 포함하고, 남는 칸에는 인연 예장을 넣는다.
    */
   plainCe?: { r3: number; r4: number; r5: number } | null;
   /**
@@ -108,10 +108,10 @@ export function eventBonusOf(s: Servant, quest: Pick<QuestData, 'fieldTraits' | 
 /** 등급별 예장 코스트 */
 const CE_COST = { 3: 5, 4: 9, 5: 12 } as const;
 /** 효과 없이 칸과 코스트만 차지하는 이벤트 예장 목록(코스트가 큰 순). 도감 번호는 -(등급)으로 둔다. */
-function plainCes(st: Settings): { ce: BondCE; mlb: boolean }[] {
+function plainCes(st: Settings, dealerCopies = 0): { ce: BondCE; mlb: boolean }[] {
   const p = st.plainCe;
   if (!p) return [];
-  return ([[5, p.r5], [4, p.r4], [3, p.r3]] as const).flatMap(([rarity, n]) => Array.from({ length: n }, () => ({
+  return ([[5, Math.max(0, p.r5 - dealerCopies)], [4, p.r4], [3, p.r3]] as const).flatMap(([rarity, n]) => Array.from({ length: n }, () => ({
     ce: { id: 0, no: -rarity, name: `이벤트 예장 ★${rarity}`, rarity, cost: CE_COST[rarity], kind: 'pct' as const, val: [0, 0] as [number, number], cond: [], sup: null, face: '', atk: 0 },
     mlb: true,
   })));
@@ -258,8 +258,11 @@ function questRules(pool: PoolEntry[], all: Servant[], quest: QuestData, st: Set
     // "게스트로만 출전 가능"한 서번트는 프렌드로도 빌릴 수 없다
     if (ban?.length) st = { ...st, friendBan: [...new Set([...(st.friendBan ?? []), ...all.filter((s) => ban.includes(s.id)).map((s) => s.no)])] };
   }
-  // 딜러용 이벤트 예장은 남는 예장 칸만큼만 낄 수 있다
-  if (st.eventCe) st = { ...st, eventCe: { ...st.eventCe, count: Math.max(0, Math.min(st.eventCe.count, ceRoom(quest, st))) } };
+  // 딜러용 이벤트 예장은 지정한 ★5 예장 칸과 남는 예장 칸에 낄 수 있다
+  if (st.eventCe) {
+    const slots = ceRoom(quest, st) + (st.plainCe?.r5 ?? 0);
+    st = { ...st, eventCe: { ...st.eventCe, count: Math.max(0, Math.min(st.eventCe.count, slots)) } };
+  }
   return { pool, all, st };
 }
 
@@ -754,10 +757,11 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
   if (!cores.length) return [];
   const npc = quest.npc;
   const base = quest.bond;
-  const plain = plainCes(st);       // 효과 없이 칸과 코스트만 차지하는 이벤트 예장
+  const isEv = forced?.ce.no === EVENT_CE_NO;
+  // 딜러용으로 장착한 만큼 일반 ★5 예장을 빼서 슬롯과 코스트가 중복되지 않게 한다.
+  const plain = plainCes(st, isEv ? nForced : 0);
   const cap = st.costCap - plain.reduce((n, c) => n + c.ce.cost, 0) - (forced ? forced.ce.cost * nForced : 0);
   if (cap < 0) return [];
-  const isEv = forced?.ce.no === EVENT_CE_NO;
   const SLOTS = 5;                 // 내 서번트 자리(고정 출전 NPC 포함)
   const nGuests = pool.filter((p) => p.guest).length;
   const CE_SLOTS = 5 - nGuests - nForced - plain.length;    // 자유롭게 고를 수 있는 예장 칸(고정 출전 NPC는 예장을 끼지 않는다)

@@ -479,7 +479,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
               <option value={0}>없음 — 확정 클리어</option><option value={500}>5%</option><option value={1000}>10%</option>
             </select>
           </label>
-          <label title="인연 예장 대신 끼울 이벤트 예장(드롭 증가 등)의 장수입니다. 효과와 ATK는 0으로 보고 코스트만 계산합니다(★3 5, ★4 9, ★5 12). 합쳐서 5장까지 고를 수 있고, 남는 칸은 인연 예장으로 채웁니다. 전부 0장이면 모든 칸을 인연 예장으로 자동 계산합니다.">이벤트 예장 (인연 예장 대신, 코스트만 계산)
+          <label title="인연 예장 대신 끼울 이벤트 예장 장수입니다. 아래에서 딜러용으로 쓰는 ★5 예장도 이 장수에 우선 포함합니다. 그 외에는 코스트(★3 5, ★4 9, ★5 12)만 계산하고 남는 칸은 인연 예장으로 채웁니다.">이벤트 예장 (인연 예장 대신)
             <span className="evrow">
               {([['ev3', 3], ['ev4', 4], ['ev5', 5]] as const).map(([k, star]) => {
                 const v = prefs[k] ?? 0;
@@ -492,7 +492,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
               })}
             </span>
           </label>
-          <label>딜러용 이벤트 예장 (차지·특공, 위 장수와 별도)
+          <label title="클리어에 필요할 때 내 딜러가 장착합니다. 위에서 ★5 5장, 여기서 차지 30% 3장을 고르면 ★5 5장 중 최대 3장에 차지 효과를 적용합니다. 위의 ★5 장수를 초과해 장착하면 초과분은 남는 슬롯을 사용합니다.">딜러용 이벤트 예장 (차지·특공, ★5 장수에 포함)
             <span className="evrow">
               <select value={prefs.evNp ?? 0} onChange={(e) => set('evNp', Number(e.target.value))}>
                 <option value={0}>차지 0%</option><option value={3000}>차지 30%</option><option value={5000}>차지 50%</option>
