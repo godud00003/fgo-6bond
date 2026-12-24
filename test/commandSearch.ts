@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { boardScore } from '../src/engine/importLogin.ts';
-import { findCores, search, type Settings } from '../src/engine/search.ts';
+import { autoEventCE, findCores, search, type Settings } from '../src/engine/search.ts';
 import { simulateBest, simulateCommands } from '../src/engine/sim.ts';
 import type { ActorCfg, ClassBoard, EnemyDef, EventCEPreset, Fn, MysticCode, QuestData, Rel, Servant } from '../src/engine/types.ts';
 
@@ -11,6 +11,7 @@ const rel = read<Rel>('rel.json');
 const himiyo = servants.find((s) => s.no === 484)!;
 const melusine = servants.find((s) => s.no === 312)!;
 const mcs = read<MysticCode[]>('mcs.json');
+const eventCes = read<EventCEPreset[]>('eventCes.json');
 const gear = mcs.find((m) => m.id === 110)!;
 
 // Atlas Academy JP quest 94165510, phase 1.
@@ -67,11 +68,13 @@ assert.ok([...lowerFriend.cores, ...lowerFriend.coresAtk].some((c) =>
   c.lu.some((a) => a.no === himiyo.no && !a.friend && a.role === 'dealer')
   && c.lu.some((a) => a.no === melusine.no && a.role === 'dealer')));
 const oberon = servants.find((s) => s.no === 316)!;
+const rewardCe = autoEventCE(eventCes, banquet);
+assert.ok(rewardCe);
 const borrowed = search([owned[1], { svt: oberon, npLv: 1, skillLv: 10, atk: oberon.atk.max + 1000, weight: 1, startNp: 2000, reload: 3 }],
   [melusine, oberon, himiyo], [], banquet, rel, {
     ...banquetSettings, commandPreviewMs: 15_000, mc: null, mcAuto: mcs, must: [312],
     friendNpLv: 1, friendLv: 90, friendAppendNp: 0, friendReload: 0, debuff: true,
-    costCap: 114, plainCe: { r3: 0, r4: 0, r5: 5 }, eventCe: { count: 3, np: 5000, power: 0, cost: 12 },
+    costCap: 114, plainCe: { r3: 0, r4: 0, r5: 5 }, eventCe: { ...rewardCe, count: 5 },
   });
 assert.ok(borrowed.results.some((r) => r.front.some((m) => m.friend && m.svt.no === himiyo.no)
   && r.sim.log[1].nps.length === 0 && r.sim.log[1].commands?.some((c) => c.crit)
@@ -84,7 +87,7 @@ const neutral: Rel = { classRelation: {}, classAttack: {}, attribute: {} };
 const rig = himiyo.skills[0].fn.filter((f) => f.t === 'cardReset' || f.b?.some((b) => b.t === 'donotSelectCommandcard'));
 const ally: Servant = { ...himiyo, no: 314, id: 50001, name: 'Ally', np: null, skills: [], passive: [] };
 const gain = (Value: number): Fn => ({ t: 'gainStar', tg: 'self', sv: { Rate: 1000, Value } });
-const snow = read<EventCEPreset[]>('eventCes.json').find((ce) => ce.no === 2728)!;
+const snow = eventCes.find((ce) => ce.no === 2728)!;
 assert.deepEqual([snow.atk.at(-1), snow.effects[0].np, snow.effects[1].np, snow.effects[1].buffs.buster], [1000, 3000, 5000, 100]);
 assert.deepEqual(snow.effects[1].buffs.special, [{ traits: [3011], value: 200, active: true }]);
 const critDealer: Servant = {

@@ -1,5 +1,5 @@
 // 클리어 가능한 전열 조합을 찾고, 그 위에서 인연 포인트 총합이 최대가 되는 파티·예장을 고른다.
-import { canSupportCommands, COMMAND_SPELL_NAME, hasCommandControl, simulateBest, trimSkills } from './sim.ts';
+import { canGiveCommandControl, canSupportCommands, COMMAND_SPELL_NAME, hasCommandControl, simulateBest, trimSkills } from './sim.ts';
 import type { ActorCfg, BondCE, CEBuffs, ClassScore, EnemyDef, EventCEBuild, EventCEPreset, MysticCode, QuestData, Rel, Servant, SimResult } from './types.ts';
 
 export interface PoolEntry {
@@ -610,7 +610,12 @@ export function findCores(
   if (deadline !== undefined) {
     // 카드 고정 요원과 딜러를 먼저 묶고, 여러 딜러·서포터에 고르게 시간을 쓴다.
     const priority = (no: number) => 2 * Number(required.has(no)) + Number(byNo.has(no));
-    const rigs = [...controllers].sort((a, b) => priority(b) - priority(a));
+    // 내 딜러의 카드를 고정해 줄 수 있는 프렌드는 자신 카드만 고정하는 내 서번트보다 먼저 본다.
+    const rigPriority = (no: number) => {
+      const svt = byNo.get(no)?.svt ?? allByNo.get(no);
+      return 4 * Number(required.has(no)) + 2 * Number(!!svt && canGiveCommandControl(svt)) + Number(byNo.has(no));
+    };
+    const rigs = [...controllers].sort((a, b) => rigPriority(b) - rigPriority(a));
     const helpers = supports.filter((no) => !controllers.has(no)).sort((a, b) => priority(b) - priority(a)).slice(0, 12);
     const candidates: { slots: Slot[]; rank: number }[] = [];
     const add = (slots: Slot[], rank: number) => { candidates.push({ slots, rank }); };

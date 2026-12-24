@@ -2030,6 +2030,11 @@ function fireCommands(s: State, plan: Command[], pos: number, log: TurnLog) {
 const rigsHand = (sk: Skill) => sk.fn.some((f) => f.t === 'cardReset' ||
   f.b?.some((b) => b.dl?.fn?.some((g) => g.b?.some((x) => x.t === 'donotSelectCommandcard'))));
 export const hasCommandControl = (s: Servant) => s.skills.some(rigsHand) || !!s.alt?.skills.some((k) => k && rigsHand(k));
+export const canGiveCommandControl = (s: Servant) => {
+  const targetAlly = (sk: Skill) => rigsHand(sk) && sk.fn.some((f) =>
+    (f.tg === 'ptOne' || f.tg === 'ptOneOther') && f.b?.some((b) => b.t === 'donotSelectCommandcard'));
+  return s.skills.some(targetAlly) || !!s.alt?.skills.some((k) => k && targetAlly(k));
+};
 export const canSupportCommands = (s: Servant) => hasCommandControl(s) || s.skills.some((sk) => sk.fn.some((f) => f.b?.some((b) => b.t === 'fixCommandcard')));
 const commandBuff = (t: string) => ['upAtk', 'upCommandall', 'upDamage', 'upCriticaldamage', 'upStarweight', 'upDropnp', 'upNpdamage', 'regainStar', 'upCriticalpoint'].includes(t);
 
