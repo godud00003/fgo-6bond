@@ -84,6 +84,8 @@ interface SkillCtx {
 export interface SimExtra {
   /** 빠른 탐색의 종료 시각(performance.now 기준). */
   deadline?: number;
+  /** 같은 탐색 안에서만 공유하는 커맨드 실패 기록. */
+  commandMisses?: { keys: Set<string>; id: (obj: object) => number };
   commandSearch?: boolean;
   /** 마술예장 스킬(없으면 미사용) */
   mc?: Skill[] | null;
@@ -736,6 +738,14 @@ function bonusDamageFns(np: NP): Fn[] {
   return dmg.slice(1).filter((f) => f.t === 'damageNp' && f.tg === dmg[0].tg);
 }
 
+/** 적 패시브가 덮어쓰는 클래스 상성. 후보 정렬과 전투 판정에 같은 규칙을 쓴다. */
+export function enemyAffinity(rel: Rel, cls: string, foe: EnemyDef, modified?: number): number {
+  const base = rel.classRelation[cls]?.[foe.cls] ?? 1000;
+  const ov = foe.rel?.[cls];
+  if (!ov) return modified ?? base;
+  return ov[1] === 'f' ? ov[0] : Math.min(base, modified ?? base, ov[0]);
+}
+
 function attackMatchup(s: State, a: Actor, e: Enemy): [number, number, number] {
   const svt = a.cfg.svt;
   // 클래스 변경(카즈라드롭 3스): 가장 나중에 걸린 것의 클래스로 공격한다. 일반 클래스가 아닌 상대의 클래스로는 바뀌지 않을 수 있으므로
@@ -749,10 +759,7 @@ function attackMatchup(s: State, a: Actor, e: Enemy): [number, number, number] {
       if (c) r = c[1] === 'f' ? c[0] : c[1] === 'm' ? Math.min(r, c[0]) : Math.max(r, c[0]);
     }
     // 적의 패시브가 클래스 상성을 덮어쓰면 그 배율을 쓴다(f: 무조건, m: 원래 상성이 더 클 때만). 자신의 버프와 겹치면 불리한 쪽.
-    const base = s.rel.classRelation[cls]?.[e.def.cls] ?? 1000;
-    const ov = e.def.rel?.[cls];
-    const foe = (x: number) => (ov![1] === 'f' ? ov![0] : Math.min(x, ov![0]));
-    return ov ? Math.min(foe(base), foe(r)) : r;
+    return enemyAffinity(s.rel, cls, e.def, r);
   };
   const classAtk = Math.min(s.rel.classAttack[svt.cls] ?? 1000, swap ? s.rel.classAttack[swap] ?? 1000 : Infinity) / 1000;
   const affinity = (!swap ? relOf(svt.cls) : PLAIN_CLASS.has(swap) ? relOf(swap) : Math.min(relOf(svt.cls), relOf(swap))) / 1000;
@@ -1248,11 +1255,19 @@ function useSkill(s: State, r: SkillRef, target: Actor, log?: TurnLog) {
 }
 
 /** 낭비가 가장 적은 NP 충전 스킬 조합으로 대상의 게이지를 100%까지 채운다. */
-function ensureCharge(s: State, d: Actor, log?: TurnLog): boolean {
+function ensureCharge(s: State, d: Actor, log?: TurnLog, preferSelf = false): boolean {
   if (stuck(s, d)) return false; // 스턴·보구 봉인 중에는 채워도 쏠 수 없다
   const need = 10000 - d.gauge;
   if (need <= 0) return true;
   const cands = available(s).map((r) => ({ r, c: chargeFor(r, d, s) })).filter((x) => x.c > 0).slice(0, 10);
+  // 자신의 충전만으로 충분하면 일부가 넘치더라도 다른 서번트의 버프·패 고정 스킬을 보존한다.
+  if (preferSelf) {
+    const own = cands.filter(({ r, c }) => r.a === d && c >= need && !rigsHand(r.a.cfg.svt.skills[r.i]));
+    if (own.length) {
+      useSkill(s, own.sort((a, b) => a.c - b.c)[0].r, d, log);
+      return d.gauge >= 10000;
+    }
+  }
   let bestMask = -1, bestSum = Infinity, bestN = Infinity;
   for (let mask = 1; mask < 1 << cands.length; mask++) {
     let sum = 0, n = 0;
@@ -1984,18 +1999,21 @@ function* commandOrders(nps: Command[], cards: Command[], counts: Map<Card, numb
   }
 }
 
-function fireCommands(s: State, plan: Command[], pos: number, log: TurnLog) {
+function fireCommands(s: State, plan: Command[], pos: number, log: TurnLog, afterNp = false) {
   const color = plan[0].color;
   const colors = new Set(plan.map((x) => x.color));
   const mighty = colors.size === 3, chain = plan.length === 3 && colors.size === 1;
   const brave = plan.length === 3 && plan.every((x) => x.actor === plan[0].actor);
   const ownActor = (id: number) => s.actors.find((a) => slot(a) === id && !a.disabled);
   let target = s.field.find((e) => e.pos === pos);
-  let previous: number | undefined, prevNp = false, oc = 0;
-  log.attackOrder = [];
-  log.stars = Math.min(50, s.stars);
-  log.target = target?.def.name;
-  for (const [i, x] of plan.entries()) {
+  let previous: number | undefined, prevNp = afterNp, oc = afterNp ? 1 : 0;
+  if (!afterNp) {
+    log.attackOrder = [];
+    log.stars = Math.min(50, s.stars);
+    log.target = target?.def.name;
+  }
+  for (let i = afterNp ? 1 : 0; i < plan.length; i++) {
+    const x = plan[i];
     if (!alive(s).length) break;
     const a = ownActor(x.actor);
     if (!a) continue;
@@ -2006,7 +2024,7 @@ function fireCommands(s: State, plan: Command[], pos: number, log: TurnLog) {
     if (x.np) {
       if (!npReady(s, a)) continue;
       s.targetPos = target.pos;
-      log.attackOrder.push({ kind: 'np', index: log.nps.length });
+      log.attackOrder!.push({ kind: 'np', index: log.nps.length });
       fireNp(s, a, log, oc++);
     } else {
       fireCard(s, a, target, x.color, i, !!x.crit, mighty || color === 'buster', mighty || color === 'arts', mighty || color === 'quick', chain && color === 'buster', 1, log);
@@ -2032,27 +2050,47 @@ const rigsHand = (sk: Skill) => sk.fn.some((f) => f.t === 'cardReset' ||
 export const hasCommandControl = (s: Servant) => s.skills.some(rigsHand) || !!s.alt?.skills.some((k) => k && rigsHand(k));
 export const canGiveCommandControl = (s: Servant) => {
   const targetAlly = (sk: Skill) => rigsHand(sk) && sk.fn.some((f) =>
-    (f.tg === 'ptOne' || f.tg === 'ptOneOther') && f.b?.some((b) => b.t === 'donotSelectCommandcard'));
+    f.tg === 'ptOneOther' && f.b?.some((b) => b.t === 'donotSelectCommandcard'));
   return s.skills.some(targetAlly) || !!s.alt?.skills.some((k) => k && targetAlly(k));
 };
-export const canSupportCommands = (s: Servant) => hasCommandControl(s) || s.skills.some((sk) => sk.fn.some((f) => f.b?.some((b) => b.t === 'fixCommandcard')));
+// 단순 셔플이나 한 명만 제외하는 효과는 전열 세 명의 카드를 한 명에게 몰아주지 못한다.
+export const canMonopolize = (s: Servant) => {
+  const excludesOthers = (f: Fn) => f.tg === 'ptOther' && f.b?.some((b) => b.t === 'donotSelectCommandcard');
+  const self = (sk: Skill) => rigsHand(sk) && sk.fn.some((f) => excludesOthers(f) || f.b?.some((b) => b.dl?.fn?.some(excludesOthers)));
+  return canGiveCommandControl(s) || s.skills.some(self) || !!s.alt?.skills.some((k) => k && self(k));
+};
+export const keepsHand = (s: Servant) => s.skills.some((sk) => sk.fn.some((f) => f.b?.some((b) => b.t === 'fixCommandcard')));
+export const canSupportCommands = (s: Servant) => hasCommandControl(s) || keepsHand(s);
 const commandBuff = (t: string) => ['upAtk', 'upCommandall', 'upDamage', 'upCriticaldamage', 'upStarweight', 'upDropnp', 'upNpdamage', 'regainStar', 'upCriticalpoint'].includes(t);
 
 function copyTurn(log: TurnLog): TurnLog {
   return { ...log, skills: log.skills.slice(), nps: [], events: log.events?.slice(), ops: log.ops?.slice() };
 }
 
-function prepareCommandBuffs(s: State, target: Actor, log: TurnLog, final: boolean) {
+function prepareCommandBuffs(s: State, target: Actor, log: TurnLog, final: boolean, conserve: boolean) {
   for (const r of available(s)) {
     const sk = r.a.cfg.svt.skills[r.i];
     if (r.a.cd[r.i] !== 0 || rigsHand(sk) || (sk.fin && !final)) continue;
-    const fit = skillFns(r).some((f) => covers(f, r.a, target, target) && f.b?.some((b) => commandBuff(b.t)));
+    // 초반에는 지속 버프만 쓰고 횟수제 버프와 마술예장을 남기는 경로도 본다.
+    if (conserve && (r.a === s.master || skillFns(r).some((f) => {
+      if (!f.b?.some((b) => commandBuff(b.t))) return false;
+      const v = pickLv(f.sv, skillLvOf(r) - 1);
+      return (s.hand === undefined && (v.Count ?? -1) > 0) || v.Turn === 1;
+    }))) continue;
+    const fit = skillFns(r).some((f) => f.tg.startsWith('enemy')
+      ? final && s.debuff && f.b?.some((b) => DEF_BUFF.has(b.t))
+      : covers(f, r.a, target, target) && f.b?.some((b) => commandBuff(b.t)));
     if (fit) useSkill(s, r, target, log);
   }
 }
 
 export function simulateCommands(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra & { maxTurns: number; roll: number }): SimResult | null {
   if (!quest.waves.length || !front.some((a) => hasCommandControl(a.svt))) return null;
+  // 보구 전담 역할만 바꿔 재시도할 때 커맨드 계산은 같다. 교체 대상 결정에는 역할이 필요하므로 제외한다.
+  const cache = front.some((a) => a.swapOut) ? undefined : opt.commandMisses;
+  const key = cache && JSON.stringify([opt.maxTurns, opt.mc && cache.id(opt.mc), opt.commandSpell,
+    front.map(({ svt, role: _role, ...cfg }) => [cache.id(svt), cfg])]);
+  if (key && cache?.keys.has(key)) return null;
   const start = initState(front, quest, rel, { ...opt, commandSearch: true, cardNp: 0 });
   loadWave(start);
   const total = countTotal(quest), bars = countBars(quest);
@@ -2086,7 +2124,10 @@ export function simulateCommands(front: ActorCfg[], quest: QuestData, rel: Rel, 
       const wanted: number[][] = [[]];
       for (let mask = 1; mask < 1 << ready.length; mask++) wanted.push(ready.filter((_, i) => mask & (1 << i)).map(slot));
       if (state.hand === undefined) wanted.shift();
-      for (const ids of wanted) for (const buffs of [false, true]) {
+      const final = state.wave === quest.waves.length - 1;
+      const modes = !final && (state.hand === undefined || turn > 1) ? ['save', 'none', 'all'] : ['none', 'all'];
+      for (const ids of wanted) for (const mode of modes) {
+        const buffs = mode !== 'none';
         if (--budget < 0) return null;
         const c = cloneState(state), entry = copyTurn(actions);
         if (buffs && c.hand !== undefined && c.handLock === undefined) {
@@ -2094,10 +2135,10 @@ export function simulateCommands(front: ActorCfg[], quest: QuestData, rel: Rel, 
           if (lock) useSkill(c, lock, lock.a, entry);
         }
         const attackers = [...new Set([c.hand, ...ids])].flatMap((id) => c.actors.filter((a) => slot(a) === id));
-        if (buffs) for (const a of attackers) prepareCommandBuffs(c, a, entry, c.wave === quest.waves.length - 1);
+        if (buffs) for (const a of attackers) prepareCommandBuffs(c, a, entry, final, mode === 'save');
         if (!ids.every((id) => {
           const a = c.actors.find((x) => slot(x) === id);
-          return !!a && ensureCharge(c, a, entry) && (unblock(c, a, entry), npReady(c, a));
+          return !!a && ensureCharge(c, a, entry, mode === 'save') && (unblock(c, a, entry), npReady(c, a));
         })) continue;
         const a = c.actors.find((x) => slot(x) === c.hand && !x.disabled && !x.buffs.some((b) => b.t === 'stun' || b.t === 'sealCard'));
         const deck = a?.cfg.svt.commands?.deck;
@@ -2108,7 +2149,8 @@ export function simulateCommands(front: ActorCfg[], quest: QuestData, rel: Rel, 
         const tried = new Set<number>();
         for (const starGoal of loads) {
           if (starGoal <= c.stars && tried.has(c.stars)) continue;
-          const charged = cloneState(c), prefix = copyTurn(entry);
+          // 스타를 채우지 않는 경우 전투 직전까지는 읽기만 한다.
+          const charged = starGoal ? cloneState(c) : c, prefix = starGoal ? copyTurn(entry) : entry;
           if (starGoal && !ensureStars(charged, starGoal, a ? charged.actors[c.actors.indexOf(a)] : charged.actors[0], prefix)) continue;
           if (tried.has(charged.stars)) continue;
           tried.add(charged.stars);
@@ -2121,16 +2163,65 @@ export function simulateCommands(front: ActorCfg[], quest: QuestData, rel: Rel, 
           for (const color of deck ?? []) counts.set(color, (counts.get(color) ?? 0) + 1);
           const cards = cardActor && charged.hand === slot(cardActor)
             ? [...counts.keys()].map((color): Command => ({ actor: slot(cardActor), color, np: false, crit: commandCrit(cardActor, color, charged.stars) })) : [];
-          const plans = cards.some((x) => x.crit) ? commandOrders(nps, cards, counts) : (function* () {
+          const targets = alive(charged);
+          // 같은 서번트의 연속 평타는 오버킬로 이어진다. 전체 공격 Extra는 예외.
+          if (!nps.length && targets.length > 1 && quest.waves.length - charged.wave > opt.maxTurns - turn &&
+            !cardActor?.buffs.some((b) => b.t === 'overwriteSvtCardType' || b.t === 'onAtk')) continue;
+          const canCrit = cards.some((x) => x.crit);
+          if (turn === opt.maxTurns && !usedCrit && (!canCrit || nps.length === 3)) continue;
+          const plans = canCrit ? commandOrders(nps, cards, counts) : (function* () {
             if (nps.length) for (const order of permutations(nps.map((_, i) => i))) yield order.map((i) => nps[i]);
           })();
+          const npActors = charged.actors.filter((x) => ids.includes(slot(x)));
+          // 단일 공격만으로 남은 적 수를 채울 수 있는지 상한을 본다. 연속 평타는 한 대상만 친다.
+          const mustClear = quest.waves.length - charged.wave > opt.maxTurns - turn;
+          const singleOnly = mustClear && targets.length > 1 && !charged.actors.some((x) =>
+            x.buffs.some((b) => b.t === 'overwriteSvtCardType' || b.t === 'onAtk'));
+          const damageFns = singleOnly ? npActors.flatMap((x) => x.cfg.svt.np!.fn.filter((f) => f.t.startsWith('damageNp'))) : [];
+          const limited = singleOnly && damageFns.every((f) => f.tg !== 'enemyAll') &&
+            npActors.every((x) => x.cfg.svt.np!.fn.every((f) => !f.b?.some((b) => b.t === 'overwriteSvtCardType' || b.t === 'onAtk')));
+          if (limited && !canCrit && damageFns.length < targets.length) continue;
+          // 보구만 쏘고 전부 광역이면 지정 대상이 달라도 전투 결과가 같다.
+          const areaOnly = !canCrit && targets.length > 1 && npActors.every((x) =>
+            x.cfg.svt.np?.fn.every((f) => f.tg !== 'enemy' && !f.b?.some((b) => b.t === 'overwriteBattleclass' || b.t === 'onAtk') &&
+              (!(f.t.startsWith('damageNp') || f.t === 'instantDeath') || f.tg === 'enemyAll')) &&
+            !x.buffs.some((b) => b.t === 'onAtk'));
+          if (areaOnly) targets.length = 1;
+          // 첫 보구로 전멸하면 뒷카드는 실행되지 않는다. 아츠/퀵 체인 보상은 구분한다.
+          const openings = canCrit && nps.length === 1
+            ? new Map<number, { state: State; log: TurnLog; swept: Set<boolean> }>() : undefined;
           for (const plan of plans) {
             if (opt.deadline !== undefined && performance.now() >= opt.deadline) return null;
-            for (const target of alive(charged)) {
-              const battle = cloneState(charged), result = copyTurn(prefix);
-              fireCommands(battle, plan, target.pos, result);
+            if (limited && canCrit) {
+              let hits = damageFns.length;
+              for (let i = 0; i < plan.length; i++) if (!plan[i].np && (!i || plan[i - 1].np)) hits++;
+              if (plan.at(-1)?.np && plan.every((x) => x.actor === plan[0].actor)) hits++; // 보구 직후 Extra는 재지정
+              if (hits < targets.length) continue;
+            }
+            for (const target of targets) {
+              // 첫 보구는 뒤에 고른 평타·체인의 영향을 받지 않는다. 대상별로 한 번만 실행한다.
+              let opening = plan[0].np ? openings?.get(target.pos) : undefined;
+              if (openings && plan[0].np) {
+                if (!opening) {
+                  const state = cloneState(charged), log = copyTurn(prefix);
+                  fireCommands(state, [plan[0]], target.pos, log);
+                  opening = { state, log, swept: new Set<boolean>() };
+                  openings.set(target.pos, opening);
+                }
+                if (!opening.state.field.some((e) => !e.dead)) {
+                  const bonus = plan[0].color !== 'buster' && plan.every((x) => x.color === plan[0].color);
+                  if (opening.swept.has(bonus)) continue;
+                  opening.swept.add(bonus);
+                }
+              }
+              const battle = cloneState(opening?.state ?? charged), result = copyTurn(opening?.log ?? prefix);
+              if (opening) {
+                result.nps = opening.log.nps.slice();
+                result.attackOrder = opening.log.attackOrder?.slice();
+              }
+              fireCommands(battle, plan, target.pos, result, !!opening);
               // 적이 남아 있으면 이번 웨이브는 그대로다. 웨이브 수만큼 턴이 안 남으면 진행할 수 없다.
-              if (quest.waves.length - battle.wave > opt.maxTurns - turn && battle.field.some((e) => !e.dead)) continue;
+              if (mustClear && battle.field.some((e) => !e.dead)) continue;
               const crit = usedCrit || !!result.commands?.some((c) => c.crit);
               const history = [...log, result];
               if (endTurn(battle, result)) {
@@ -2139,7 +2230,7 @@ export function simulateCommands(front: ActorCfg[], quest: QuestData, rel: Rel, 
               }
               if (turn >= opt.maxTurns || quest.waves.length - battle.wave > opt.maxTurns - turn) continue;
               // 같은 턴 결과를 만드는 카드 순서는 이후 턴을 중복 탐색하지 않는다.
-              const key = JSON.stringify([crit, battle.wave, battle.field.map((e) => [e.pos, e.bars, e.buffs]), battle.stars, battle.hand, battle.handLock,
+              const key = JSON.stringify([crit, battle.wave, battle.field.map((e) => [e.pos, e.bars, e.buffs]), battle.stars, battle.hand, battle.handLock, battle.master?.cd,
                 battle.actors.map((a) => [slot(a), a.gauge, a.cd, a.buffs, a.disabled, a.uses, a.reload]), battle.bench.map(slot)]);
               if (nextStates.has(key)) continue;
               nextStates.add(key);
@@ -2152,7 +2243,12 @@ export function simulateCommands(front: ActorCfg[], quest: QuestData, rel: Rel, 
     }
     return null;
   }
-  return visit(start, 1, [], false);
+  const found = visit(start, 1, [], false);
+  if (!found && key && cache && (opt.deadline === undefined || performance.now() < opt.deadline)) {
+    if (cache.keys.size >= 512) cache.keys.clear();
+    cache.keys.add(key);
+  }
+  return found;
 }
 
 // ---------------------------------------------------------------- 필요 없는 스킬 빼기

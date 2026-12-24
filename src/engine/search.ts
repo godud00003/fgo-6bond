@@ -1,6 +1,6 @@
 // 클리어 가능한 전열 조합을 찾고, 그 위에서 인연 포인트 총합이 최대가 되는 파티·예장을 고른다.
-import { canGiveCommandControl, canSupportCommands, COMMAND_SPELL_NAME, hasCommandControl, simulateBest, trimSkills } from './sim.ts';
-import type { ActorCfg, BondCE, CEBuffs, ClassScore, EnemyDef, EventCEBuild, EventCEPreset, MysticCode, QuestData, Rel, Servant, SimResult } from './types.ts';
+import { canGiveCommandControl, canMonopolize, enemyAffinity, keepsHand, canSupportCommands, COMMAND_SPELL_NAME, hasCommandControl, simulateBest, trimSkills } from './sim.ts';
+import type { ActorCfg, BondCE, CEBuffs, ClassScore, EventCEBuild, EventCEPreset, MysticCode, QuestData, Rel, Servant, SimResult } from './types.ts';
 
 export interface PoolEntry {
   svt: Servant; npLv: number; skillLv: number; atk: number; weight: number; bond15?: boolean;
@@ -314,6 +314,37 @@ const ceAtkOf = (s: CEStock) => s.atk ?? s.ce.atk;
 const bestAtkStock = (stock: CEStock[]) => stock.filter((s) => s.count > 0 && ceAtkOf(s) > 0)
   .sort((a, b) => ceAtkOf(b) - ceAtkOf(a) || b.ce.val[b.mlb ? 1 : 0] - a.ce.val[a.mlb ? 1 : 0])[0] ?? null;
 
+/** 후보 순서만 결정한다. 실제 피해량과 클리어 여부는 전투 엔진에서 계산한다. */
+export function rankDealers(dealers: PoolEntry[], quest: QuestData, rel: Rel, st: Settings) {
+  const required = new Set(st.must);
+  const waves = quest.waves.filter((wave) => wave.length).map((wave) => {
+    const hp = wave.map((e) => Math.max(1, e.bars.reduce((sum, n) => sum + n, 0)));
+    return { wave, hp, total: hp.reduce((a, b) => a + b, 0) };
+  });
+  const rows = dealers.map((d) => {
+    const s = d.svt;
+    const power = d.guest ? 0 : eventBonusOf(s, quest, st.eventAt, d.bondLv).power;
+    const strength = d.atk * (rel.classAttack[s.cls] ?? 1000) / 1000 * (1 + 0.15 * d.npLv) * (1 + power / 1000);
+    const area = [s.np, s.alt?.np, s.npTo?.np, s.skTo?.np, s.npNext?.np, ...(s.npAlts ?? []).map((x) => x.np)]
+      .some((np) => np?.dmg && np.aoe);
+    const affinity = waves.map(({ wave, hp, total }) =>
+      wave.reduce((sum, e, i) => sum + hp[i] * enemyAffinity(rel, s.cls, e), 0) / total);
+    // 다수전에서는 단일 보구가 맡을 수 있는 최대 HP 비중만큼 반영한다.
+    const scores = waves.map(({ hp, total }, i) => strength * affinity[i] * (area ? 1 : Math.max(...hp) / total));
+    const score = scores.reduce((sum, n, i) => sum + n * waves[i].total, 0);
+    return { d, scores, score, required: required.has(s.no), weak: affinity.every((v) => v < 1000) };
+  });
+  rows.sort((a, b) => Number(b.required) - Number(a.required) || Number(a.weak) - Number(b.weak) || b.score - a.score);
+  // 혼합 클래스에서도 앞 웨이브를 맡을 딜러가 마지막 보스의 높은 HP에 밀리지 않게 한다.
+  const eligible = rows.filter((r) => !r.weak);
+  const options = eligible.length ? eligible : rows;
+  const specialists = options.length ? waves.map((_, i) =>
+    options.reduce((best, row) => row.scores[i] > best.scores[i] ? row : best).d) : [];
+  const order = rows.map((r) => r.d);
+  const quick = [...new Set([...rows.filter((r) => r.required).map((r) => r.d), ...specialists.slice().reverse(), ...order])];
+  return { order, quick, specialists, weak: new Set(rows.filter((r) => r.weak && !r.required).map((r) => r.d)) };
+}
+
 /** 1단계: 클리어되는 편성(코어)을 찾는다. shard를 주면 그 몫만 계산한다. */
 export function findCores(
   pool: PoolEntry[], all: Servant[], stock: CEStock[], quest: QuestData, rel: Rel, st: Settings,
@@ -362,9 +393,17 @@ export function findCores(
   let useCs = false; // 지금 계산에서 령주를 쓸 수 있는가(령주 없이 안 될 때만 켠다)
   let usePlan = st.npPlan !== false; // 지금 계산에서 보구 계획 탐색을 하는가
   // score: 클리어 여부가 아니라 준 대미지로 점수를 매기는 계산. 실패하더라도 어디까지 갔는지가 필요하므로 미리 걸러 내지 않는다.
+  const ids = new Map<object, number>();
+  const commandMisses = st.commandSearch ? {
+    keys: new Set<string>(),
+    id: (obj: object) => {
+      if (!ids.has(obj)) ids.set(obj, ids.size);
+      return ids.get(obj)!;
+    },
+  } : undefined;
   const run = (lineup: ActorCfg[], mc: MysticCode | null, score = false) => {
     simulated++;
-    return simulateBest(lineup, quest, rel, st.maxTurns, st.roll, { mc: mc?.skills, cardNp: st.cardNp, commandSpell: useCs, score: st.score, friendScore: st.friendScore, plan: usePlan, commandSearch: !score && st.commandSearch, prune: score ? false : st.prune, debuff: st.debuff, deadline });
+    return simulateBest(lineup, quest, rel, st.maxTurns, st.roll, { mc: mc?.skills, cardNp: st.cardNp, commandSpell: useCs, score: st.score, friendScore: st.friendScore, plan: usePlan, commandSearch: !score && st.commandSearch, prune: score ? false : st.prune, debuff: st.debuff, deadline, commandMisses });
   };
   const dmgOf = (s: SimResult) => s.log.reduce((n, t) => n + t.nps.reduce((m, x) => m + x.hits.reduce((k, h) => k + Math.min(h.dmg, h.hp), 0), 0), 0);
 
@@ -391,14 +430,11 @@ export function findCores(
   // ---- 마술예장 후보
   // 지정: 그 예장만. 자동: 예장 없이 먼저 해 보고, 안 되면 이 퀘스트에서 가장 도움이 되는 예장을 쓴다.
   const hasOc = (m: MysticCode) => m.skills.some((k) => k.fn.some((f) => f.t === 'replaceMember'));
-  const boss = deadline === undefined ? undefined : quest.waves.at(-1)?.reduce<EnemyDef | undefined>(
-    (a, b) => !a || (b.bars[0] ?? 0) > (a.bars[0] ?? 0) ? b : a, undefined);
   const required = new Set(st.must);
-  const topD = dealers.map((d) => {
-    if (deadline === undefined) return { d, score: dmgOf(run([cfg(d, 'dealer')], st.mc ?? null, true)) };
-    const affinity = boss ? rel.classRelation[d.svt.cls]?.[boss.cls] ?? 1000 : 1000;
-    return { d, score: d.atk * affinity * (1 + 0.15 * d.npLv) + (required.has(d.svt.no) ? 1e9 : 0) };
-  }).sort((a, b) => b.score - a.score).map((x) => x.d);
+  const ranked = rankDealers(dealers, quest, rel, st);
+  const topD = deadline !== undefined ? ranked.quick : dealers.map((d) =>
+    ({ d, score: dmgOf(run([cfg(d, 'dealer')], st.mc ?? null, true)) })
+  ).sort((a, b) => b.score - a.score).map((x) => x.d);
   let mcList: (MysticCode | null)[] = [st.mc ?? null];
   let mixedMc: MysticCode | undefined;
   if (st.mcAuto?.length) {
@@ -609,21 +645,54 @@ export function findCores(
   });
   if (deadline !== undefined) {
     // 카드 고정 요원과 딜러를 먼저 묶고, 여러 딜러·서포터에 고르게 시간을 쓴다.
-    const priority = (no: number) => 2 * Number(required.has(no)) + Number(byNo.has(no));
+    // 한 스킬로 스타 50개를 주는 서포터를 일반 서포터 상한 안에 먼저 넣는다.
+    // 조건부 효과의 실제 발동 여부는 전투 시점에 다시 판정한다.
+    const burst = new Set(supports.filter((no) => {
+      const own = byNo.get(no);
+      return (own?.svt ?? allByNo.get(no))?.skills.some((sk, i) => sk.fn.some((f) => {
+        if (f.t !== 'gainStar') return false;
+        const level = own?.skillLvs?.[i] ?? own?.skillLv ?? 10;
+        const sv = Array.isArray(f.sv) ? f.sv[Math.min(level, f.sv.length) - 1] : f.sv;
+        return (sv?.Value ?? 0) >= 50;
+      }));
+    }));
+    const priority = (no: number) => 4 * Number(required.has(no)) + 2 * Number(byNo.has(no)) + Number(burst.has(no));
     // 내 딜러의 카드를 고정해 줄 수 있는 프렌드는 자신 카드만 고정하는 내 서번트보다 먼저 본다.
     const rigPriority = (no: number) => {
       const svt = byNo.get(no)?.svt ?? allByNo.get(no);
-      return 4 * Number(required.has(no)) + 2 * Number(!!svt && canGiveCommandControl(svt)) + Number(byNo.has(no));
+      return 8 * Number(required.has(no)) + 4 * Number(!!svt && canGiveCommandControl(svt))
+        + 2 * Number(!!svt && canMonopolize(svt)) + Number(byNo.has(no));
     };
     const rigs = [...controllers].sort((a, b) => rigPriority(b) - rigPriority(a));
     const helpers = supports.filter((no) => !controllers.has(no)).sort((a, b) => priority(b) - priority(a)).slice(0, 12);
+    const locks = supports.filter((no) => {
+      const svt = byNo.get(no)?.svt ?? allByNo.get(no);
+      return svt && keepsHand(svt);
+    });
     const candidates: { slots: Slot[]; rank: number }[] = [];
     const add = (slots: Slot[], rank: number) => { candidates.push({ slots, rank }); };
     const quickDealers = [...new Set([...topD.slice(0, 16), ...topD.filter((d) => controllers.has(d.svt.no))])];
-    for (const [i, d] of quickDealers.entries()) {
+    for (const [index, d] of quickDealers.entries()) {
+      const i = index + (ranked.weak.has(d) ? quickDealers.length : 0);
       const main = deal(d, { boost: true });
       const no = d.svt.no;
       add([main], i);
+      // 독점 딜러에게 패 고정과 스타 공급을 따로 붙이면 다음 턴에도 같은 패로 공격할 수 있다.
+      if (canMonopolize(d.svt)) {
+        for (const lock of locks) for (const stars of burst) {
+          if (lock === no || stars === no || stars === lock || controllers.has(stars)) continue;
+          add([main, sup(lock), sup(stars)], i + 1);
+        }
+      }
+      // 보스 담당과 앞 웨이브 담당의 클래스가 다르면 두 딜러가 보구를 나누는 편성도 본다.
+      if (d === ranked.specialists.at(-1)) {
+        for (const other of new Set(ranked.specialists)) {
+          if (other.svt.cls === d.svt.cls) continue;
+          const sub = deal(other);
+          add([main, sub], i + 1);
+          for (const [j, rig] of rigs.entries()) if (rig !== no && rig !== sub.no) add([main, sub, sup(rig)], i + 2 + j);
+        }
+      }
       for (const [j, rig] of rigs.entries()) {
         if (rig === no && !allowDup) continue;
         const control = sup(rig);
@@ -657,7 +726,7 @@ export function findCores(
   const total = dealers.filter((_, i) => !shard || i % shard.count === shard.index).length * combos.length;
   let done = 0;
   let plain = 0; // 딜러 1기 + 서포터 편성으로 예장 ATK 없이 클리어된 수
-  for (const d of dealers) {
+  for (const d of ranked.order) {
     if (!mine()) continue;
     const okSingles = new Set<number>();
     let soloOk = false;

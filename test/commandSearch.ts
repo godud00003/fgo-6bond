@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { boardScore } from '../src/engine/importLogin.ts';
-import { autoEventCE, findCores, search, type Settings } from '../src/engine/search.ts';
+import { autoEventCE, findCores, rankDealers, search, type Settings } from '../src/engine/search.ts';
 import { simulateBest, simulateCommands } from '../src/engine/sim.ts';
 import type { ActorCfg, ClassBoard, EnemyDef, EventCEPreset, Fn, MysticCode, QuestData, Rel, Servant } from '../src/engine/types.ts';
 
@@ -80,9 +80,80 @@ assert.ok(borrowed.results.some((r) => r.front.some((m) => m.friend && m.svt.no 
   && r.sim.log[1].nps.length === 0 && r.sim.log[1].commands?.some((c) => c.crit)
   && r.sim.log[2].nps.length > 0));
 
+// Laplace 112164. 히미요는 프렌드로만, 산타는 보구 1, 어펜드 없이 대여·보유 클래스 스코어를 구분한다.
+const santa: Servant = JSON.parse(fs.readFileSync(new URL('./santa-488.json', import.meta.url), 'utf8'));
+const mozart = servants.find((s) => s.no === 36)!;
+const sharedQuest = { ...banquet, questTraits: [94000196] };
+const fullBoard = [200, 200, 200, 100, 200, 400, 600, 100, 500, 500];
+const duo = [mozart, santa].map((svt) => ({
+  svt, npLv: svt === mozart ? 5 : 1, skillLv: 10, atk: svt.atk.max + 1000, weight: 1,
+}));
+for (const [mlb, count] of [[false, 1], [true, 5]] as const) {
+  const ce = autoEventCE(eventCes, sharedQuest, { 2728: { level: 1, mlb } })!;
+  const shared = findCores(duo, [mozart, santa, himiyo], [], sharedQuest, rel, {
+    ...settings, maxTurns: 3, costCap: 114, commandSearch: true, commandPreviewMs: mlb ? 15_000 : undefined,
+    allowDup: true, mcAuto: mcs, eventAt: 1798022288, debuff: true,
+    score: { lancer: fullBoard }, friendScore: { pretender: fullBoard },
+    eventCe: { ...ce, count }, plainCe: { r3: 0, r4: 0, r5: count },
+  });
+  const route = shared.coresAtk.find((c) => c.friend === himiyo.no && c.own.includes(488) && c.own.includes(36));
+  assert.ok(route?.sim.cleared, 'Borrowed Himiyo, MLB=' + mlb);
+  const [one, two, three] = route.sim.log;
+  assert.ok(one.nps.some((n) => n.who === santa.name));
+  assert.ok(!one.skills.some((s) => s.who === mozart.name));
+  assert.ok(two.skills.some((s) => s.who === mozart.name && s.skill.endsWith('(1스)')));
+  assert.ok(!two.nps.length && two.commands?.some((c) => c.crit && c.who.includes(himiyo.name)));
+  assert.ok(three.nps.some((n) => n.who === santa.name) && three.commands?.some((c) => c.crit && c.who === santa.name));
+}
+
 const saberBoard = read<ClassBoard[]>('boards.json').find((b) => b.cls.includes('saber'))!;
 assert.deepEqual(boardScore(saberBoard), [200, 200, 200, 100, 200, 400, 600, 100, 500, 500]);
 const target: QuestData = { ...banquet, waves: [[archer('Target', 18000, 1, 'human', [])]] };
+// 공격력 등 육성 조건이 같을 때 웨이브별 상성, 강제 편성, 적 패시브가 순서에 반영되어야 한다.
+const entry = (svt: Servant) => ({ svt, npLv: 1, skillLv: 10, atk: svt.atk.max + 1000, weight: 1 });
+const triangle = [160, 142, 85].map((no) => ({ ...entry(servants.find((s) => s.no === no)!), atk: 12000 }));
+const versus = (...classes: string[]): QuestData => ({
+  ...target, waves: classes.map((cls, i) => [{ ...target.waves[0][0], cls, bars: [10000 * (i + 1)] }]),
+});
+for (const [foe, strong, weak] of [['archer', 'lancer', 'saber'], ['saber', 'archer', 'lancer'], ['lancer', 'saber', 'archer']]) {
+  const ranked = rankDealers(triangle, versus(foe), rel, settings);
+  assert.equal(ranked.quick[0].svt.cls, strong);
+  assert.equal(ranked.order.at(-1)?.svt.cls, weak);
+  assert.equal(ranked.order.length, triangle.length);
+}
+assert.equal(rankDealers(triangle, versus('archer'), rel, { ...settings, must: [160] }).quick[0].svt.no, 160);
+const changed = versus('archer');
+changed.waves[0][0].rel = { lancer: [500, 'f'], saber: [2000, 'f'] };
+assert.equal(rankDealers(triangle, changed, rel, settings).quick[0].svt.cls, 'saber');
+const mix = rankDealers(triangle, versus('archer', 'lancer', 'saber'), rel, settings);
+assert.deepEqual(mix.specialists.map((x) => x.svt.cls), ['lancer', 'saber', 'archer']);
+
+// 공유 편성 세 기가 없는 모의 세이버전. 패 고정과 스타 공급을 서로 다른 아군에게 맡긴다.
+// 마지막 경우에는 전원의 번호와 이름까지 바꿔 고정 목록 없이도 찾는지 확인한다.
+const practice: QuestData = {
+  ...target, id: 1, name: 'Saber practice', eventId: undefined,
+  waves: [[20000, 20000, 20000], [85000], [20000, 145000]].map((wave) => wave.map((hp, i) => ({
+    ...archer('Target', hp, i + 1, 'human', []), cls: 'saber', traits: [101],
+  }))),
+};
+for (const dealer of [142, 418, 479]) {
+  const roster = [dealer, 220, 461, 85, 160].map((no, i) => {
+    const svt = servants.find((s) => s.no === no)!;
+    return dealer === 479 ? { ...svt, no: 8000 + i, id: 9000 + i, name: 'Unit ' + i } : svt;
+  });
+  const [attacker, lock, stars] = roster;
+  const pool = roster.filter((s) => s !== stars).map(entry);
+  const found = findCores(pool, roster, [], practice, rel, {
+    ...settings, maxTurns: 3, costCap: 114, startNp: 5000, friendStartNp: 5000, friendAppendNp: 0,
+    mcAuto: mcs, commandSearch: true, commandPreviewMs: 15000, debuff: true,
+  });
+  assert.ok(found.cores.some(({ own, friend, sim }) =>
+    own.includes(attacker.no) && own.includes(lock.no) && friend === stars.no &&
+    !sim.log[1].nps.length && sim.log[1].commands?.some((c) => c.crit && c.who === attacker.name) &&
+    sim.log[2].nps.length && sim.log[2].commands?.some((c) => c.crit && c.who === attacker.name)
+  ), 'Independent command route ' + dealer);
+}
+
 const neutral: Rel = { classRelation: {}, classAttack: {}, attribute: {} };
 const rig = himiyo.skills[0].fn.filter((f) => f.t === 'cardReset' || f.b?.some((b) => b.t === 'donotSelectCommandcard'));
 const ally: Servant = { ...himiyo, no: 314, id: 50001, name: 'Ally', np: null, skills: [], passive: [] };
