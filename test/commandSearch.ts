@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { boardScore } from '../src/engine/importLogin.ts';
-import { search, type Settings } from '../src/engine/search.ts';
+import { findCores, search, type Settings } from '../src/engine/search.ts';
 import { simulateBest, simulateCommands } from '../src/engine/sim.ts';
 import type { ActorCfg, ClassBoard, EnemyDef, Fn, MysticCode, QuestData, Rel, Servant } from '../src/engine/types.ts';
 
@@ -10,7 +10,8 @@ const servants = read<Servant[]>('servants.json');
 const rel = read<Rel>('rel.json');
 const himiyo = servants.find((s) => s.no === 484)!;
 const melusine = servants.find((s) => s.no === 312)!;
-const gear = read<MysticCode[]>('mcs.json').find((m) => m.id === 110)!;
+const mcs = read<MysticCode[]>('mcs.json');
+const gear = mcs.find((m) => m.id === 110)!;
 
 // Atlas Academy JP quest 94165510, phase 1.
 const archer = (name: string, hp: number, deckId: number, attr: string, traits: number[]): EnemyDef =>
@@ -51,13 +52,20 @@ const banquetSettings: Settings = {
   startNp: 2000, friendStartNp: 5000, friendNpLv: 5, friendLv: 120, friendReload: 3,
   eventCe: { count: 2, np: 5000, power: 0, cost: 12 }, score,
 };
-for (const commandPreviewMs of [undefined, 15_000]) {
-  const recommended = search(owned, candidates, [], banquet, rel, { ...banquetSettings, commandPreviewMs });
+for (const params of [{}, { commandPreviewMs: 15_000 }, { commandPreviewMs: 15_000, mc: null, mcAuto: mcs }]) {
+  const recommended = search(owned, candidates, [], banquet, rel, { ...banquetSettings, ...params });
   assert.ok(recommended.results.some(({ sim }) => sim.cleared && sim.turns === 3
     && sim.log[1].nps.length === 0 && sim.log[1].commands?.some((c) => c.crit)
-    && sim.log[2].nps.length > 0 && sim.log[2].commands?.some((c) => c.crit)));
+    && sim.log[2].nps.length > 0 && sim.log[2].commands?.some((c) => c.crit)), recommended.autoMc ?? gear.name);
 }
 assert.equal(search(owned, candidates, [], banquet, rel, { ...banquetSettings, commandPreviewMs: 0 }).simulated, 0);
+const lowerFriend = findCores(owned, candidates, [], banquet, rel, {
+  ...banquetSettings, commandPreviewMs: 15_000, mc: null, mcAuto: mcs,
+  friendNpLv: 1, friendLv: 90, friendAppendNp: 0, friendReload: 0, debuff: true,
+});
+assert.ok([...lowerFriend.cores, ...lowerFriend.coresAtk].some((c) =>
+  c.lu.some((a) => a.no === himiyo.no && !a.friend && a.role === 'dealer')
+  && c.lu.some((a) => a.no === melusine.no && a.role === 'dealer')));
 
 const saberBoard = read<ClassBoard[]>('boards.json').find((b) => b.cls.includes('saber'))!;
 assert.deepEqual(boardScore(saberBoard), [200, 200, 200, 100, 200, 400, 600, 100, 500, 500]);

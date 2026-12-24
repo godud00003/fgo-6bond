@@ -576,8 +576,16 @@ export function findCores(
         const control = sup(rig);
         const rank = i + j * 2;
         add([main, control], rank);
-        if (allowDup && rig !== no && byNo.has(rig)) add([main, control, sup(rig, { friendOnly: true })], rank);
+        const double = allowDup && rig !== no && byNo.has(rig);
+        if (double) add([main, control, sup(rig, { friendOnly: true })], rank);
         for (const [k, helper] of helpers.entries()) if (helper !== no) add([main, control, sup(helper)], rank + 2 + k);
+        // 카드 고정 요원이 공격 보구도 맡으면 내 서번트의 이벤트 예장 차지를 활용할 수 있다.
+        if (ev && ev.count > 1 && rig !== no && byNo.get(rig)?.svt.np?.dmg) {
+          const secondary = sup(rig, { role: 'dealer', sub: true });
+          add([main, secondary], rank + 1);
+          if (double) add([main, secondary, sup(rig, { friendOnly: true })], rank + 1);
+          for (const [k, helper] of helpers.entries()) if (helper !== no) add([main, secondary, sup(helper)], rank + 3 + k);
+        }
       }
       for (const [j, helper] of helpers.entries()) if (helper !== no) {
         add([main, sup(helper)], i + 4 + j);
