@@ -669,6 +669,8 @@ export function findCores(
       const svt = byNo.get(no)?.svt ?? allByNo.get(no);
       return svt && keepsHand(svt);
     });
+    // 다른 딜러에게 패를 몰아주는 경우도 패 고정 서포터가 일반 후보 상한 밖으로 밀리지 않게 한다.
+    const withLock = [...new Set([...locks.filter((no) => !controllers.has(no)), ...helpers])];
     const candidates: { slots: Slot[]; rank: number }[] = [];
     const add = (slots: Slot[], rank: number) => { candidates.push({ slots, rank }); };
     const quickDealers = [...new Set([...topD.slice(0, 16), ...topD.filter((d) => controllers.has(d.svt.no))])];
@@ -695,18 +697,20 @@ export function findCores(
       }
       for (const [j, rig] of rigs.entries()) {
         if (rig === no && !allowDup) continue;
+        const svt = byNo.get(rig)?.svt ?? allByNo.get(rig);
+        const partners = svt && canMonopolize(svt) ? withLock : helpers;
         const control = sup(rig);
         const rank = i + j * 2;
         add([main, control], rank);
         const double = allowDup && rig !== no && byNo.has(rig);
         if (double) add([main, control, sup(rig, { friendOnly: true })], rank);
-        for (const [k, helper] of helpers.entries()) if (helper !== no) add([main, control, sup(helper)], rank + 2 + k);
+        for (const [k, helper] of partners.entries()) if (helper !== no) add([main, control, sup(helper)], rank + 2 + k);
         // 카드 고정 요원이 공격 보구도 맡으면 내 서번트의 이벤트 예장 차지를 활용할 수 있다.
         if (ev && ev.count > 1 && rig !== no && byNo.get(rig)?.svt.np?.dmg) {
           const secondary = sup(rig, { role: 'dealer', sub: true });
           add([main, secondary], rank + 1);
           if (double) add([main, secondary, sup(rig, { friendOnly: true })], rank + 1);
-          for (const [k, helper] of helpers.entries()) if (helper !== no) add([main, secondary, sup(helper)], rank + 3 + k);
+          for (const [k, helper] of partners.entries()) if (helper !== no) add([main, secondary, sup(helper)], rank + 3 + k);
         }
       }
       for (const [j, helper] of helpers.entries()) if (helper !== no) {

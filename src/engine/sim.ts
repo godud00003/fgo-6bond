@@ -2126,13 +2126,17 @@ export function simulateCommands(front: ActorCfg[], quest: QuestData, rel: Rel, 
       if (state.hand === undefined) wanted.shift();
       const final = state.wave === quest.waves.length - 1;
       const modes = !final && (state.hand === undefined || turn > 1) ? ['save', 'none', 'all'] : ['none', 'all'];
+      // 패 고정만 먼저 쓰고 화력 버프는 남기거나, 현재 패를 쓰고 다음 독점 때 고정한다.
+      const lock = state.hand !== undefined && !state.handLock && turn < opt.maxTurns
+        ? available(state).find((r) => skillFns(r).some((f) => f.b?.some((b) => b.t === 'fixCommandcard'))) : undefined;
+      if (lock) modes.push('lockOnly', 'buffOnly');
       for (const ids of wanted) for (const mode of modes) {
-        const buffs = mode !== 'none';
+        const buffs = mode !== 'none' && mode !== 'lockOnly';
         if (--budget < 0) return null;
         const c = cloneState(state), entry = copyTurn(actions);
-        if (buffs && c.hand !== undefined && c.handLock === undefined) {
-          const lock = available(c).find((r) => skillFns(r).some((f) => f.b?.some((b) => b.t === 'fixCommandcard')));
-          if (lock) useSkill(c, lock, lock.a, entry);
+        if (lock && mode !== 'none' && mode !== 'buffOnly') {
+          const owner = lock.a === state.master ? c.master! : c.actors[state.actors.indexOf(lock.a)];
+          useSkill(c, { a: owner, i: lock.i }, owner, entry);
         }
         const attackers = [...new Set([c.hand, ...ids])].flatMap((id) => c.actors.filter((a) => slot(a) === id));
         if (buffs) for (const a of attackers) prepareCommandBuffs(c, a, entry, final, mode === 'save');

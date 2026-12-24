@@ -166,6 +166,30 @@ const critDealer: Servant = {
   skills: [{ name: 'Draw', cd: [5], fn: [...rig, gain(50)] }],
 };
 const critCfg: ActorCfg = { svt: critDealer, npLv: 1, skillLv: 10, atk: 20000, startNp: 0, role: 'dealer' };
+// 패 고정 지속시간만 검증하도록 보구를 빼고 매 턴 스타를 보장한다.
+const bb = servants.find((s) => s.no === 220)!;
+const ciel = servants.find((s) => s.no === 418)!;
+const starSupply: Fn[] = [gain(50), { t: 'addStateShort', tg: 'self',
+  sv: { Rate: 1000, Value: 50, Turn: -1, Count: -1 }, b: [{ t: 'regainStar' }] }];
+const fixedHand = (control: Servant, turns: number) => simulateCommands([
+  { ...critCfg, atk: control === himiyo ? 100 : critCfg.atk, svt: { ...control, np: null, passive: starSupply } },
+  { ...critCfg, svt: { ...bb, np: null }, role: 'support' },
+  { ...critCfg, svt: ally, role: 'support' },
+], { ...target, waves: Array.from({ length: turns }, (_, i) => [archer('Target', i ? 5000 : 10, 1, 'human', [])]) },
+neutral, { maxTurns: turns, roll: 0.9 });
+const locked = fixedHand(ciel, 3);
+assert.ok(locked && locked.log.every((t) => t.commands?.some((c) => c.who === ciel.name && c.crit)));
+assert.ok(locked.log[0].skills.some((s) => s.who === bb.name && s.skill.endsWith('(3스)')));
+assert.equal(fixedHand(ciel, 4), null);
+assert.equal(fixedHand({ ...ciel, skills: [] }, 3), null);
+// 본인 독점 1턴 + 아군 독점 직후 BB로 고정한 3턴.
+const switched = fixedHand(himiyo, 4);
+assert.ok(switched && switched.log[0].commands?.some((c) => c.who === himiyo.name));
+assert.ok(switched.log[1].skills.some((s) => s.who === himiyo.name && s.skill.endsWith('(2스)')));
+assert.ok(switched.log[1].skills.some((s) => s.who === bb.name && s.skill.endsWith('(3스)')));
+assert.ok(switched.log.slice(1).every((t) => t.commands?.some((c) => c.crit && c.who !== himiyo.name)));
+assert.equal(fixedHand(himiyo, 5), null);
+
 const firstCrit = (ceBuffs?: ActorCfg['ceBuffs']) => {
   const clear = simulateCommands([{ ...critCfg, ceBuffs }, { ...critCfg, svt: ally, role: 'support' }], target, neutral,
     { maxTurns: 1, roll: 1 });
