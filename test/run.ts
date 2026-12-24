@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { fetchAis, localizeNpc, resolveQuest, toQuestData } from '../src/engine/quest.ts';
 import { search, findCores, finishSearch, type PoolEntry, type CEStock } from '../src/engine/search.ts';
 import { simulate } from '../src/engine/sim.ts';
+import { boardScore } from '../src/engine/importLogin.ts';
 import type { ActorCfg, BondCE, MysticCode, Rel, Servant, War } from '../src/engine/types.ts';
 
 const j = (f: string) => JSON.parse(fs.readFileSync(new URL('../public/data/' + f, import.meta.url), 'utf8'));
@@ -47,9 +48,8 @@ const mcs: MysticCode[] = j('mcs.json');
 // NOPRUNE=1 이면 NP 수급 상한으로 미리 걸러 내지 않는다(결과가 같은지 대조용)
 // SCORE=1 이면 클래스 스코어 전부 개방(내 서번트·프렌드 모두)
 const fullScore: Record<string, number[]> = {};
-if (process.env.SCORE) for (const b of j('boards.json') as { cls: string[]; sq: Record<string, [string, number]> }[]) {
-  const v = [0, 0, 0, 0];
-  for (const [k, n] of Object.values(b.sq)) v['baq'.indexOf(k) >= 0 ? 'baq'.indexOf(k) : 3] += n;
+if (process.env.SCORE) for (const b of j('boards.json')) {
+  const v = boardScore(b);
   for (const c of b.cls) fullScore[c] = v;
 }
 quest.eventId = c.war.ev;

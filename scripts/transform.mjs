@@ -142,6 +142,7 @@ export function makeCompact(triggerSkills) {
   const BUFFS = new Set([
     'upAtk', 'downAtk', 'upCommandall', 'downCommandall', 'upNpdamage', 'downNpdamage', 'upDamage',
     'upDropnp', 'downDropnp', 'downDefence', 'upDefence', 'downDefencecommandall', 'regainNp',
+    'upCriticaldamage', 'upStarweight', 'donotSelectCommandcard', 'upCriticalpoint', 'fixCommandcard', 'overwriteSvtCardType',
     'addDamage', 'buffRate', 'pierceInvincible',
     // 매턴 스타 획득: 턴이 끝날 때 얻어 다음 턴에 쓴다(스타가 필요한 보구·스킬의 판정용)
     'regainStar',
@@ -162,7 +163,7 @@ export function makeCompact(triggerSkills) {
   ]);
   // 버프가 아닌 효과 중 계산에 넣는 것
   const PLAIN_FN = new Set([
-    'gainNp', 'lossNp', 'shortenSkill', 'forceInstantDeath', 'replaceMember',
+    'gainNp', 'lossNp', 'shortenSkill', 'forceInstantDeath', 'replaceMember', 'cardReset',
     'moveToLastSubmember', // 보구 사용 후 자신이 후열 맨 뒤로 물러난다(미스 크레인)
     'gainStar',            // 스타 획득: 스타가 있어야 쓸 수 있는 보구(미스 크레인)의 조건 판정에만 쓴다
     'gainNpBuffIndividualSum', 'gainNpIndividualSum', 'gainNpTargetSum', 'gainMultiplyNp', 'addFieldChangeToField',
@@ -173,7 +174,7 @@ export function makeCompact(triggerSkills) {
   // 보구 내성 DOWN(프렐라티 보구)·받는 대미지 증가(랜슬롯 보구)는 그 뒤의 공격에 적용된다
   const ENEMY_BUFFS = new Set(['invincible', 'reduceHp', 'downDefenceNpdamage', 'addSelfdamage']);
   // 공격 시 발동 효과의 카드 조건 중 보구 공격에 해당할 수 있는 것(Arts·Buster·Quick·보구)
-  const NP_CARDS = new Set([4001, 4002, 4003, 4007]);
+  const ATTACK_CARDS = new Set([4001, 4002, 4003, 4004, 4007]);
 
   /** 턴 종료 효과를 시뮬레이터용으로 줄인다: NP 증감, 강화 해제, 행동 불능(영구수면) */
   function turnEndFx(id) {
@@ -216,7 +217,7 @@ export function makeCompact(triggerSkills) {
    */
   const TURN_FN = new Set(['gainNp', 'gainStar', 'gainNpFromTargets', 'addState', 'addStateShort']);
   // 지연 발동으로 옮길 만한 이득(보구 대미지·NP 회수에 걸리는 것)
-  const GAIN_BUFF = new Set(['upAtk', 'upCommandall', 'upNpdamage', 'upDamage', 'upDropnp', 'upChagetd', 'upDamageIndividuality', 'upDamageIndividualityActiveonly', 'regainNp', 'downDefence', 'downDefencecommandall']);
+  const GAIN_BUFF = new Set(['upAtk', 'upCommandall', 'upNpdamage', 'upDamage', 'upDropnp', 'upChagetd', 'upDamageIndividuality', 'upDamageIndividualityActiveonly', 'regainNp', 'downDefence', 'downDefencecommandall', 'donotSelectCommandcard', 'upCriticaldamage', 'upStarweight']);
   const TURN_TG = new Set(['self', 'ptAll', 'ptFull', 'ptOther', 'ptOtherFull', 'enemyAll']);
   function turnFx(id) {
     const raw = triggerSkills?.[id]?.functions;
@@ -472,7 +473,7 @@ export function makeCompact(triggerSkills) {
         const prev = b.type === 'npattackPrevBuff' && f.svals[0]?.SkillID;
         const w = prev ? 'b' : ATTACK_TRIGGER[b.type] ?? '';
         if (!w || b.ckOpIndv?.length || (b.ckSelfIndv || []).some((t) => t.negative)) continue;
-        if (b.ckSelfIndv?.length && !b.ckSelfIndv.some((t) => NP_CARDS.has(t.id))) continue;
+        if (b.ckSelfIndv?.length && !b.ckSelfIndv.some((t) => ATTACK_CARDS.has(t.id))) continue;
         if (afterNpBuff(b) && afterNpFx(f.svals[0]?.Value)) continue; // 표식 부여는 위에서 afterNp로 옮겼다
         const fn = attackFx(prev || f.svals[0]?.Value);
         const m = prev || /MainOnly$/.test(b.type) ? { m: 1 } : {};
@@ -754,15 +755,8 @@ export function transform(raw, now) {
       const k = pick(cands);
       skills.push(compactSkill(k, 10, npCard, start));
     }
-    // 공격 시 발동 효과 중 이 서번트의 보구로는 발동하지 않는 것(대미지 보구가 없거나 카드 종류가 다르다)은 뺀다
-    const trims = (list) => {
-      const fits = (b) => b.t !== 'onAtk' || (!!npCard && (!b.cs || b.cs.includes(npCard) || b.cs.includes(4007)));
-      const linked = list.some((f) => f.on !== undefined || f.off !== undefined);
-      const out = list.map((f) => (f.b?.some((b) => !fits(b)) ? { ...f, b: f.b.filter(fits) } : f));
-      return linked ? out : out.filter((f) => !f.b || f.b.length);
-    };
-    for (const k of skills) k.fn = trims(k.fn);
-    if (np) np.fn = trims(np.fn);
+    // 평타의 카드 종류로 발동하는 효과도 남긴다. 적용 여부는 공격 시점에 판정한다.
+    const trims = (list) => list;
     // 최대 HP UP 표식은 이 서번트의 스킬·보구가 그 수를 셀 때만 남긴다
     {
       const lists = [...skills.map((k) => k.fn), ...(np ? [np.fn] : [])];
@@ -791,10 +785,10 @@ export function transform(raw, now) {
     let alt;
     const isStart = (k) => k !== best(s.skills.filter((x) => x.num === k.num))
       && k.functions.some((f) => f.funcType === 'transformServant' && f.funcTargetTeam !== 'enemy' && f.svals?.[0]?.ActSelectIndex === undefined);
-    if (s.skills.some(isStart)) {
+    if (s.skills.some(isStart) || s.collectionNo === 444) {
       const worst = (list) => list.reduce((a, b) => (b.priority < a.priority || (b.priority === a.priority && b.id < a.id) ? b : a));
       const a = kit(worst, true);
-      if (a.np?.dmg) alt = { skills: a.skills.map((k, i) => (JSON.stringify(k) === JSON.stringify(skills[i]) ? null : k)), np: a.np };
+      if (a.np?.dmg) alt = { skills: a.skills.map((k, i) => (JSON.stringify(k) === JSON.stringify(skills[i]) ? null : k)), np: a.np, ...(s.collectionNo === 444 ? { commandOnly: true } : {}) };
     }
     // 스킬로 보구를 다른 종류로 바꾸는 선택지(에미야 Arts, 스페이스 이슈타르 Buster·Quick, UDK 바게스트 단일, 옥토끼 광역).
     // 바꿀 수 있는 보구는 기본 보구의 script.tdTypeChangeIDs에 Arts·Buster·Quick 순으로 들어 있고, 스킬의 tdTypeChange○○ 상태가 그중 하나를 고른다.
@@ -939,6 +933,14 @@ export function transform(raw, now) {
       }
     }
     const g = s.atkGrowth;
+    const cardName = { 1: 'arts', 2: 'buster', 3: 'quick', 4: 'extra' };
+    const deck = (s.cards || []).map((c) => cardName[c]).filter(Boolean);
+    const rates = s.noblePhantasms[0]?.npGain;
+    const commands = deck.length === 5 ? { deck,
+      starGen: s.starGen,
+      hits: Object.fromEntries(Object.entries(s.hitsDistribution || {}).filter(([c]) => cardName[c]).map(([c, hits]) => [cardName[c], hits])),
+      gain: Object.fromEntries(Object.values(cardName).map((c) => [c, rates?.[c]?.[0] ?? 0])),
+    } : undefined;
     const append = s.appendPassive?.find((p) => p.num === 102)?.skill;
     const append3 = append && {
       name: ko('skill', append.id, append.name),
@@ -951,6 +953,7 @@ export function transform(raw, now) {
       atk: { 1: g[0], max: g[s.lvMax - 1], 100: g[99], 120: g[119] },
       // 레벨별 ATK(1~120). 레벨만 아는 데이터(Chaldea 백업)에서 정확한 ATK를 구하는 데 쓴다.
       growth: g.slice(0, 120),
+      ...(commands ? { commands } : {}),
       ...(append3 ? { append3 } : {}),
       skills, np, passive, ...(alt ? { alt } : {}), ...(npAlts.length ? { npAlts: npAlts.map(({ id, ...x }) => x) } : {}), ...(npTo ? { npTo } : {}), ...(npNext ? { npNext } : {}), ...(skTo ? { skTo } : {}), ...(aura.length ? { aura } : {}), ...(evb.length ? { evb } : {}),
       face: s.extraAssets?.faces?.ascension?.['1'] || '',
@@ -1112,7 +1115,11 @@ export function transform(raw, now) {
       const f = q.targetSkill?.functions?.[0], bf = f?.buffs?.[0];
       if (q.skillType !== 'passive' || !bf) continue;
       const val = f.svals?.[0]?.Value ?? 0;
-      const kind = bf.type === 'upNpdamage' ? 'np' : bf.type === 'upCommandatk' ? CARD_KIND[bf.ckSelfIndv?.[0]?.id] : undefined;
+      const card = bf.ckSelfIndv?.[0]?.id;
+      const kind = bf.type === 'upNpdamage' ? 'np' : bf.type === 'upCommandatk' ? CARD_KIND[card]
+        : bf.type === 'upCriticaldamage' ? (CARD_KIND[card] ? CARD_KIND[card] + 'c' : card === undefined ? 'crit' : undefined)
+        : bf.type === 'upCriticalpoint' && card === undefined ? 'star'
+        : bf.type === 'upCommandall' && card === 4004 ? 'extra' : undefined;
       if (kind && val) sq[q.id] = [kind, val];
     }
     boards.push({ id: bd.id, name: ko('board', bd.id, bd.name), cls: bd.classes.map((c) => c.className), sq });

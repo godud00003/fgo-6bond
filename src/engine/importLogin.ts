@@ -50,11 +50,16 @@ function parse(text: string): any {
   return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(decodeURIComponent(t)), (c) => c.charCodeAt(0))));
 }
 
-/** 판 하나에서 연 칸들의 합계: [버스터, 아츠, 퀵 카드 위력, 보구 위력] 천분율. ids를 주지 않으면 전부 연 것으로 본다. */
+const SCORE_KINDS = ['b', 'a', 'q', 'np', 'bc', 'ac', 'qc', 'crit', 'star', 'extra'];
+
+/** 판 하나에서 연 칸의 효과 합계(천분율). ids를 주지 않으면 전부 연 것으로 본다. */
 export function boardScore(board: ClassBoard, ids?: number[]): number[] {
-  const out = [0, 0, 0, 0];
+  const out = SCORE_KINDS.map(() => 0);
   const open = ids && new Set(ids.map(String));
-  for (const [id, [kind, val]] of Object.entries(board.sq)) if (!open || open.has(id)) out['baq'.indexOf(kind) >= 0 ? 'baq'.indexOf(kind) : 3] += val;
+  for (const [id, [kind, val]] of Object.entries(board.sq)) {
+    const index = SCORE_KINDS.indexOf(kind);
+    if (index >= 0 && (!open || open.has(id))) out[index] += val;
+  }
   return out;
 }
 

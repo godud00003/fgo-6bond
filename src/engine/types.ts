@@ -108,13 +108,14 @@ export interface Servant {
   /** 레벨별 ATK(색인 0 = Lv1). 예전 데이터에는 없을 수 있다. */
   growth?: number[];
   skills: Skill[]; np: NP | null; passive: Fn[]; face: string;
+  commands?: { deck: Card[]; hits: Record<string, number[]>; gain: Record<string, number>; starGen?: number };
   /** 이름(내성형 포함)과 대상 클래스 조건이 붙은 공격 적성 효과 */
   append3?: { name: string; attack: Fn[] };
   /**
    * 변신 전 시작 모습(멜뤼진·프톨레마이오스의 제1·2단계)의 스킬·보구. 기본 모습(제3단계)과 같은 스킬은 null이다.
    * 이 모습의 변신 스킬(효과 transformServant)을 쓰면 기본 모습의 스킬·보구로 바뀐다.
    */
-  alt?: { skills: (Skill | null)[]; np: NP };
+  alt?: { skills: (Skill | null)[]; np: NP; commandOnly?: boolean };
   /**
    * 스킬로 보구를 다른 종류로 바꾸는 선택지(에미야 Arts, 스페이스 이슈타르 Buster·Quick 등). k: 그 스킬의 자리(0부터), np: 바뀐 보구.
    * skills는 그 보구의 카드에 맞춰 고른 스킬 한 벌이고(기본과 같으면 null), k번 스킬에는 효과 npForm(Turn: 지속 턴)이 들어 있다.
@@ -213,6 +214,7 @@ export interface MysticCode { id: number; name: string; skills: Skill[]; /** 아
 
 export interface EnemyDef {
   name: string; cls: string; attr: string; traits: number[]; bars: number[]; tdRate: number; deckId: number;
+  starRate?: number;
   /** 즉사 내성을 뺀 즉사 성공 배율(천분율). 0이면 즉사하지 않는다. 예전에 받은 퀘스트 데이터에는 없을 수 있다(즉사할 수 있는 것으로 본다). */
   deathRate?: number;
   /** 레어도(레어도 특공 판정용) */
@@ -279,6 +281,10 @@ export interface TurnLog {
   turn: number; wave: number;
   skills: { who: string; skill: string; target?: string }[];
   nps: { who: string; np: string; hits: { enemy: string; dmg: number; hp: number; kill: boolean }[]; refund: number }[];
+  commands?: { who: string; card: Card | 'extra'; crit: boolean; hits: TurnLog['nps'][number]['hits'] }[];
+  attackOrder?: { kind: 'np' | 'card'; index: number }[];
+  stars?: number;
+  target?: string;
   /** 교체·퇴장 같은 사건 */
   events?: string[];
   /** 이 턴에 한 행동을 순서대로 적은 것(다시 재생하는 데 쓴다). 서번트는 편성 안의 자리 번호, 마스터는 -1. */

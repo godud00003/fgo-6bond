@@ -1,5 +1,5 @@
 // 클리어 가능한 전열 조합을 찾고, 그 위에서 인연 포인트 총합이 최대가 되는 파티·예장을 고른다.
-import { COMMAND_SPELL_NAME, simulateBest, trimSkills } from './sim.ts';
+import { canSupportCommands, COMMAND_SPELL_NAME, hasCommandControl, simulateBest, trimSkills } from './sim.ts';
 import type { ActorCfg, BondCE, ClassScore, MysticCode, QuestData, Rel, Servant, SimResult } from './types.ts';
 
 export interface PoolEntry {
@@ -48,6 +48,7 @@ export interface Settings {
    * 서포터의 보구(버프·디버프 보구 포함)와 한 턴에 보구 여러 개를 쏘는 경우가 여기에 들어간다. 끄면 빨라진다.
    */
   npPlan?: boolean;
+  commandSearch?: boolean;
   /** false면 NP 수급 상한으로 미리 걸러 내지 않는다(검증용) */
   prune?: boolean;
   /** 클래스 스코어(내 서번트 / 프렌드) */
@@ -331,17 +332,25 @@ export function findCores(
   // score: 클리어 여부가 아니라 준 대미지로 점수를 매기는 계산. 실패하더라도 어디까지 갔는지가 필요하므로 미리 걸러 내지 않는다.
   const run = (lineup: ActorCfg[], mc: MysticCode | null, score = false) => {
     simulated++;
-    return simulateBest(lineup, quest, rel, st.maxTurns, st.roll, { mc: mc?.skills, cardNp: st.cardNp, commandSpell: useCs, score: st.score, friendScore: st.friendScore, plan: usePlan, prune: score ? false : st.prune, debuff: st.debuff });
+    return simulateBest(lineup, quest, rel, st.maxTurns, st.roll, { mc: mc?.skills, cardNp: st.cardNp, commandSpell: useCs, score: st.score, friendScore: st.friendScore, plan: usePlan, commandSearch: !score && st.commandSearch, prune: score ? false : st.prune, debuff: st.debuff });
   };
   const dmgOf = (s: SimResult) => s.log.reduce((n, t) => n + t.nps.reduce((m, x) => m + x.hits.reduce((k, h) => k + Math.min(h.dmg, h.hp), 0), 0), 0);
 
   // 보구로 변신한 뒤에 대미지 보구를 쏘는 서번트(아오코)도 딜러 후보다
-  const dealers = pool.filter((p) => p.svt.np?.dmg || p.svt.npTo || p.svt.npNext || p.svt.skTo?.np.dmg);
+  const dealers = pool.filter((p) => p.svt.np?.dmg || p.svt.npTo || p.svt.npNext || p.svt.skTo?.np.dmg || (st.commandSearch && hasCommandControl(p.svt)));
   // 지정 서포트는 스킬만 쓰는 서포터로도 세워 본다
   // 고정 출전 NPC도 스킬만 쓰는 서포터로 세워 본다
   const guestNos = pool.filter((p) => p.guest).map((p) => p.svt.no);
   const friendBan = new Set(st.friendBan ?? []);
-  const supports = [...SUPPORT_NOS.filter((n) => allByNo.has(n)), ...(npc && !SUPPORT_NOS.includes(npc.svt.no) ? [npc.svt.no] : []), ...guestNos];
+  const baseSupports = new Set([...SUPPORT_NOS.filter((n) => allByNo.has(n)), ...(npc ? [npc.svt.no] : []), ...guestNos]);
+  const commandSupports = st.commandSearch ? all.filter((s) => canSupportCommands(s) || s.skills.some((k) => k.fn.some((f) =>
+    f.t === 'gainStar' && [f.sv].flat().some((v) => (v.Value ?? 0) >= 30)))).map((s) => s.no) : [];
+  const extraSupports = new Set(commandSupports.filter((no) => !baseSupports.has(no)));
+  const supports = [...new Set([...SUPPORT_NOS.filter((n) => allByNo.has(n)), ...commandSupports, ...baseSupports])];
+  const controllers = new Set<number>();
+  if (st.commandSearch) {
+    for (const s of [...all, ...pool.map((p) => p.svt), ...(npc ? [npc.svt] : [])]) if (hasCommandControl(s)) controllers.add(s.no);
+  }
   // 서포터 조합: 없음, 1명, 2명(같은 서번트 2명 포함)
   const combos: number[][] = [[]];
   for (const a of supports) combos.push([a]);
@@ -372,7 +381,9 @@ export function findCores(
     const chargers = st.mcAuto.filter((m) => chargeOf(m) >= 1000);
     const bigCharge = chargers.slice().sort((a, b) => chargeOf(b) - chargeOf(a) || buffOf(b) - buffOf(a))[0] ?? null;
     const buffCharge = chargers.slice().sort((a, b) => buffOf(b) - buffOf(a) || chargeOf(b) - chargeOf(a))[0] ?? null;
-    mcList = [null, ...new Set([best, bigCharge, buffCharge].filter((m): m is MysticCode => !!m))];
+    const starCharge = (m: MysticCode) => m.skills.reduce((n, k) => n + k.fn.reduce((sum, f) => sum + (f.t === 'gainStar' ? lastSv(f) : 0), 0), 0);
+    const starMc = st.commandSearch ? st.mcAuto.filter((m) => starCharge(m) > 0).sort((a, b) => starCharge(b) - starCharge(a))[0] : undefined;
+    mcList = [null, ...new Set([best, bigCharge, buffCharge, starMc].filter((m): m is MysticCode => !!m))];
   }
   // 후보 예장의 스킬을 모두 가진 가상의 예장: '어느 예장으로도 안 된다'를 한 번에 가려내는 데 쓴다
   const superMc: MysticCode = { id: -1, name: '', skills: mcList.filter((m): m is MysticCode => !!m).flatMap((m) => m.skills) };
@@ -434,7 +445,9 @@ export function findCores(
    * 반환: 0 = 실패, 1 = 예장 ATK 없이 클리어, 2 = 예장 ATK를 더해야 클리어.
    * 전투 결과는 누가 프렌드든 같다고 보고(프렌드는 풀스펙 가정) 내 서번트가 가장 많은 배치로 한 번만 계산한다.
    */
-const tryLineup = (slots: Slot[], mcs: (MysticCode | null)[]): number => {
+  const tryLineup = (slots: Slot[], mcs: (MysticCode | null)[]): number => {
+    // 커맨드 모드에서 추가한 서포터는 카드 확정이 가능한 편성에만 붙인다.
+    if (slots.some((s) => (s.role === 'support' || s.sub) && extraSupports.has(s.no)) && !slots.some((s) => controllers.has(s.no))) return 0;
     const as = assignments(slots);
     if (!as.length) return 0;
     /** 프렌드 자리를 f0로 놓고 계산한다. 클리어되면 조건(마술예장·예장 ATK)을 가장 덜어 낸 결과를 돌려준다. */
@@ -455,24 +468,24 @@ const tryLineup = (slots: Slot[], mcs: (MysticCode | null)[]): number => {
           };
         });
       };
+      const lu0 = mk(false);
+      const lu1 = boostOn ? mk(true) : lu0;
       // 대부분의 편성은 실패한다. 그래서 가장 유리한 조건(예장 ATK + 후보 예장의 스킬을 전부 가진 가상의 예장)부터
       // 계산해, 그걸로도 안 되면 한 번에 포기한다.
-      if (mcs.length > 1 || boostOn) {
-        const top = run(mk(true), mcs.length > 2 ? superMc : mcs[mcs.length - 1]);
-        if (!top.cleared) { noteFail(mk(false).map((x) => x.svt.name), top); return null; }
-      }
+      const topMc = mcs.length > 2 ? superMc : mcs[mcs.length - 1];
+      const top = mcs.length > 1 || boostOn ? run(lu1, topMc) : null;
+      if (top && !top.cleared) { noteFail(lu0.map((x) => x.svt.name), top); return null; }
+      const test = (mc: MysticCode | null, lineup: ActorCfg[]) => top && mc === topMc && lineup === lu1 ? top : run(lineup, mc);
       // 되는 편성이면 가장 가벼운 조건부터 찾는다: 첫 예장(보통 없음)·예장 ATK 없음
-      const lu0 = mk(false);
-      const first = run(lu0, mcs[0]);
+      const first = test(mcs[0], lu0);
       if (first.cleared) return { sim: first, mc: mcs[0], atk: false, lu: lu0 };
       if (mcs.length === 1 && !boostOn) { noteFail(lu0.map((x) => x.svt.name), first); return null; }
       // 되는 것을 확인했으니 실제 조건을 찾는다: 마술예장만 → 예장 ATK만 → 둘 다
-      for (const m of mcs.slice(1)) { const r = run(lu0, m); if (r.cleared) return { sim: r, mc: m, atk: false, lu: lu0 }; }
+      for (const m of mcs.slice(1)) { const r = test(m, lu0); if (r.cleared) return { sim: r, mc: m, atk: false, lu: lu0 }; }
       if (boostOn) {
-        const lu1 = mk(true);
-        const r0 = run(lu1, mcs[0]);
+        const r0 = test(mcs[0], lu1);
         if (r0.cleared) return { sim: r0, mc: mcs[0], atk: true, lu: lu1 };
-        for (const m of mcs.slice(1)) { const r = run(lu1, m); if (r.cleared) return { sim: r, mc: m, atk: true, lu: lu1 }; }
+        for (const m of mcs.slice(1)) { const r = test(m, lu1); if (r.cleared) return { sim: r, mc: m, atk: true, lu: lu1 }; }
       }
       noteFail(lu0.map((x) => x.svt.name), first);
       return null;

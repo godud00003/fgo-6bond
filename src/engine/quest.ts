@@ -421,7 +421,7 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
       }
       return {
         name: names[e.svt.id] || e.name, cls: e.svt.className, attr: e.svt.attribute,
-        traits, bars, tdRate: e.serverMod?.tdRate ?? 1000, deckId: e.deckId, deathRate: e.deathRate,
+        traits, bars, tdRate: e.serverMod?.tdRate ?? 1000, starRate: e.serverMod?.starRate, deckId: e.deckId, deathRate: e.deathRate,
         rarity: e.svt.rarity, passive: passive.length ? passive : undefined,
         ...(Object.keys(rel).length ? { rel } : {}),
       };

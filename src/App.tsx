@@ -13,6 +13,7 @@ type Data = Dataset;
 import { boardScore, importLogin, raiseTo90, rosterAtk, rosterGrand, rosterReload, rosterStartNp, type Roster, type RosterEntry, type Stock } from './engine/importLogin.ts';
 
 interface Prefs {
+  commandSearch?: boolean;
   /** 이벤트 예장(딜러용): 시작 NP(10000 = 100%), 공격 위력 UP(천분율), 가진 장수 */
   evNp?: number; evPower?: number; evCount?: number;
   /** 인연 예장 대신 끼우는 이벤트 예장의 등급별 장수(효과·ATK 0, 코스트만 계산) */
@@ -181,7 +182,7 @@ function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Regio
       {tab === 'ce' && <CETab data={data} stock={stock} setStock={setStock} />}
       <footer className="muted">
         게임 데이터: Atlas Academy ({region === 'KR' ? '서번트·예장·퀘스트는 한국 서버, 적 구성은 같은 퀘스트의 일본 서버 데이터' : '일본 서버'}).
-        클리어 판정은 보구만 계산하는 근사치이며 실제 전투와 다를 수 있습니다.
+        클리어 판정은 시뮬레이션 결과이며 실제 전투와 다를 수 있습니다.
       </footer>
     </div>
   );
@@ -351,7 +352,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
       // 프렌드 예장 칸은 하나: 인연 예장이거나, 시작 NP 예장(np:수치)이거나
       friendCe: fNo && fNo !== 'np' && fNo !== 'auto' ? { no: Number(fNo), mlb: fMlb === '1' } : null, friendCeAuto: fNo === 'auto', friendStartNp: fNo === 'np' ? Number(fMlb) : 0, topN: 10, teapot: prefs.teapot,
       // 마술예장: -1 자동 선택, 0 사용 안 함, 그 외 지정
-      mc: data.mcs.find((m) => m.id === prefs.mc) ?? null, mcAuto: prefs.mc === -1 ? data.mcs : undefined, orderChange: prefs.oc, commandSpell: !!prefs.cs, npPlan: prefs.npPlan ?? true, cardNp: prefs.cardNp, debuff: !!prefs.debuff, allowDup: prefs.allowDup,
+      mc: data.mcs.find((m) => m.id === prefs.mc) ?? null, mcAuto: prefs.mc === -1 ? data.mcs : undefined, orderChange: prefs.oc, commandSpell: !!prefs.cs, npPlan: prefs.npPlan ?? true, commandSearch: prefs.commandSearch, cardNp: prefs.cardNp, debuff: !!prefs.debuff, allowDup: prefs.allowDup,
       // 퀘스트가 편성을 강제하는 서번트는 검색 쪽에서 더한다(막간의 이야기·강화 퀘스트라고 해서 그 서번트가 필수인 것은 아니다)
       must: prefs.must ?? [],
       // 인연 우선 서번트: 인연 MAX로 표시한 서번트는 받을 인연이 없으므로 뺀다
@@ -544,7 +545,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
               <option value={1}>사용 안 함</option><option value={2}>인연 2배</option><option value={3}>인연 3배</option>
             </select>
           </label>
-          <label title="클래스 스코어의 카드 위력 UP·보구 위력 UP 칸을 대미지에 반영합니다. 계정 데이터를 가져오면 실제로 연 칸 기준으로 계산할 수 있습니다. 크리티컬·스타 칸은 평타에만 영향이 있어 계산하지 않습니다.">클래스 스코어 (내 서번트)
+          <label title="카드·보구 위력을 반영합니다. 커맨드 탐색에서는 크리티컬 위력과 스타 발생도 반영합니다. 예전에 가져온 데이터는 다시 가져와야 새 항목이 채워집니다.">클래스 스코어 (내 서번트)
             <select value={prefs.score ?? 'none'} onChange={(e) => set('score', e.target.value as Prefs['score'])}>
               <option value="none">적용 안 함</option>
               <option value="full">전부 개방 (카드 +20%, 보구 +10%)</option>
@@ -564,6 +565,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
             <div className="opts">
               <label className="check" title="프렌드로 내 파티에 있는 것과 같은 서번트를 빌리는 편성(예: 같은 딜러 2기, 같은 서포터 2기)을 후보에 넣습니다."><input type="checkbox" checked={prefs.allowDup} onChange={(e) => set('allowDup', e.target.checked)} /> 프렌드로 같은 서번트 빌리기</label>
               <label className="check" title="정해진 운용으로 안 깨지는 편성은 턴마다 누가 보구를 쏠지 바꿔 가며 다시 찾습니다. 서포터의 보구(제갈공명·알트리아 캐스터 같은 버프·디버프 보구 포함)를 쓰는 경우와 한 턴에 보구 2~3개를 함께 쏘는 경우가 여기에 들어갑니다. 끄면 계산이 2~3배 빨라지지만 찾는 편성이 줄어듭니다."><input type="checkbox" checked={prefs.npPlan ?? true} onChange={(e) => set('npPlan', e.target.checked)} /> 보구 조합 탐색 (서포터 보구 · 한 턴에 여러 개)</label>
+              <label className="check" title="카드 구성이 확정된 턴의 보구·평타 순서를 찾습니다. 공격 직전 스타 50개 이상이면 모든 평타, 30개 이상이면 해당 카드 색 스타 집중 +1,000% 이상일 때만 크리티컬로 계산합니다. 커맨드 코드 효과는 포함하지 않습니다."><input type="checkbox" checked={!!prefs.commandSearch} onChange={(e) => set('commandSearch', e.target.checked)} /> 커맨드 탐색</label>
               <label className="check" title="서포터 하나의 스킬을 다 쓴 뒤 후열의 다른 서포터와 바꾸는 편성도 찾습니다. 오더 체인지가 있는 마술예장(칼데아 전투복, 결전용 칼데아 제복)을 쓸 때만 적용됩니다. 계산이 조금 더 오래 걸립니다."><input type="checkbox" checked={!!prefs.oc} onChange={(e) => set('oc', e.target.checked)} /> 오더 체인지 (전투복·결전용 제복)</label>
               <label className="check" title="령주 1획으로 아군 한 명의 NP를 100% 채우는 것을 허용합니다. 령주 없이 깨지는 편성에는 쓰지 않고, 령주를 써야만 되는 편성에는 결과에 표시합니다. 령주는 하루에 1획씩 회복됩니다."><input type="checkbox" checked={!!prefs.cs} onChange={(e) => set('cs', e.target.checked)} /> 령주 1획 (NP +100%)</label>
             </div>
@@ -639,9 +641,9 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
           {output.note && <div className="warn"><p>{output.note}</p></div>}
           {!output.results.length && !output.note && (
             <div className="warn">
-              <p>{prefs.ev3 || prefs.ev4 || prefs.ev5 ? '고른 예장 조건으로' : '인연 예장만 끼고'} {prefs.maxTurns}턴 안에 보구로 정리할 수 있는 조합을 찾지 못했습니다.</p>
+              <p>{prefs.ev3 || prefs.ev4 || prefs.ev5 ? '고른 예장 조건으로' : '인연 예장만 끼고'} {prefs.maxTurns}턴 안에 {prefs.commandSearch ? '보구·커맨드로' : '보구로'} 정리할 수 있는 조합을 찾지 못했습니다.</p>
               <p className="small">
-                이 계산기는 보구만 계산하고 시작 NP를 주는 예장을 끼지 않는다고 봅니다. 실제로는 평타로 마무리되는 전투도 여기서는 실패로 나옵니다. 시도해 볼 것:
+                {prefs.commandSearch ? '커맨드 탐색은 카드가 확정된 턴의 평타만 계산합니다. ' : '평타를 섞으려면 커맨드 탐색을 켜세요. '}시도해 볼 것:
                 {prefs.mc === 0 && ' 마술예장을 자동 선택으로 ·'}
                 {!prefs.friendCe.startsWith('np:') && ' 프렌드 예장을 시작 NP 예장으로(프렌드가 칼레이도스코프를 낀 경우) ·'}
                 {!prefs.oc && ' 오더 체인지 켜기 ·'}
@@ -815,16 +817,24 @@ function Result({ r, rank, base, wait, raise, selectedNo }: { r: PartyResult; ra
           </p>
           {r.sim.log.map((t) => (
             <div key={t.turn} className="turn">
-              <b>{t.turn}턴</b> <span className="muted small">({t.wave}웨이브)</span>
+              <b>{t.turn}턴</b> <span className="muted small">({t.wave}웨이브{t.stars !== undefined ? ` · 공격 직전 스타 ${t.stars}개` : ''}{t.target ? ` · 시작 타깃 ${t.target}` : ''})</span>
               {t.events?.map((e, k) => <div key={`e${k}`} className="np"><b className="sub">{e}</b></div>)}
               {t.skills.length > 0 && <ol>{t.skills.map((s, k) => <li key={k}>{s.who} — {s.skill}{s.target ? ` → ${s.target}` : ''}</li>)}</ol>}
-              {t.nps.map((n, k) => (
+              {(t.attackOrder ?? t.nps.map((_, index) => ({ kind: 'np' as const, index }))).map(({ kind, index }, k) => {
+                if (kind === 'card') {
+                  const c = t.commands![index];
+                  return <div key={k} className="np">{c.who} · {{ buster: '버스터', arts: '아츠', quick: '퀵', extra: '엑스트라' }[c.card]}{c.crit ? ' 크리티컬' : ''}
+                    {!!c.hits.length && <span className="small muted"> {c.hits.map((h) => `${h.enemy} ${h.dmg.toLocaleString()}/${h.hp.toLocaleString()}${h.kill ? ' 처치' : ''}`).join(' · ')}</span>}</div>;
+                }
+                const n = t.nps[index];
+                return (
                 <div key={k} className="np">
                   보구: {n.who} 「{n.np}」
                   <span className="small muted"> {n.hits.length ? <>{n.hits.map((h) => `${h.enemy} ${h.dmg.toLocaleString()}/${h.hp.toLocaleString()}${h.kill ? ' 처치' : ''}`).join(' · ')} · NP 회수 {(n.refund / 100).toFixed(0)}%</> : '버프·디버프 보구 (대미지 없음)'}</span>
                 </div>
-              ))}
-              {!t.nps.length && <div className="small muted">보구 없음</div>}
+                );
+              })}
+              {!t.nps.length && !t.commands?.length && <div className="small muted">보구 없음</div>}
             </div>
           ))}
         </div>
