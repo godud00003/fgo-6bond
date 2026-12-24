@@ -46,14 +46,18 @@ for (const turn of result.log) console.log(turn.turn, 'stars:', turn.stars, turn
 const settings: Settings = { startNp: 0, maxTurns: 1, costCap: 112, roll: 0.9, friendCe: null, topN: 10, teapot: 1, allowDup: false };
 const candidates = [himiyo, melusine];
 const owned = candidates.map((svt) => ({ svt, npLv: 5, skillLv: 10, atk: svt.atk[120] + 3000, weight: 1, startNp: 2000, reload: 3 }));
-const recommended = search(owned, candidates, [], banquet, rel, {
+const banquetSettings: Settings = {
   ...settings, maxTurns: 3, allowDup: true, mc: gear, must: [484, 312], commandSearch: true,
   startNp: 2000, friendStartNp: 5000, friendNpLv: 5, friendLv: 120, friendReload: 3,
   eventCe: { count: 2, np: 5000, power: 0, cost: 12 }, score,
-});
-assert.ok(recommended.results.some(({ sim }) => sim.cleared && sim.turns === 3
-  && sim.log[1].nps.length === 0 && sim.log[1].commands?.some((c) => c.crit)
-  && sim.log[2].nps.length > 0 && sim.log[2].commands?.some((c) => c.crit)));
+};
+for (const commandPreviewMs of [undefined, 15_000]) {
+  const recommended = search(owned, candidates, [], banquet, rel, { ...banquetSettings, commandPreviewMs });
+  assert.ok(recommended.results.some(({ sim }) => sim.cleared && sim.turns === 3
+    && sim.log[1].nps.length === 0 && sim.log[1].commands?.some((c) => c.crit)
+    && sim.log[2].nps.length > 0 && sim.log[2].commands?.some((c) => c.crit)));
+}
+assert.equal(search(owned, candidates, [], banquet, rel, { ...banquetSettings, commandPreviewMs: 0 }).simulated, 0);
 
 const saberBoard = read<ClassBoard[]>('boards.json').find((b) => b.cls.includes('saber'))!;
 assert.deepEqual(boardScore(saberBoard), [200, 200, 200, 100, 200, 400, 600, 100, 500, 500]);

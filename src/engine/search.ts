@@ -1,6 +1,6 @@
 // 클리어 가능한 전열 조합을 찾고, 그 위에서 인연 포인트 총합이 최대가 되는 파티·예장을 고른다.
 import { canSupportCommands, COMMAND_SPELL_NAME, hasCommandControl, simulateBest, trimSkills } from './sim.ts';
-import type { ActorCfg, BondCE, ClassScore, MysticCode, QuestData, Rel, Servant, SimResult } from './types.ts';
+import type { ActorCfg, BondCE, ClassScore, EnemyDef, MysticCode, QuestData, Rel, Servant, SimResult } from './types.ts';
 
 export interface PoolEntry {
   svt: Servant; npLv: number; skillLv: number; atk: number; weight: number; bond15?: boolean;
@@ -49,6 +49,7 @@ export interface Settings {
    */
   npPlan?: boolean;
   commandSearch?: boolean;
+  commandPreviewMs?: number;
   /** false면 NP 수급 상한으로 미리 걸러 내지 않는다(검증용) */
   prune?: boolean;
   /** 클래스 스코어(내 서번트 / 프렌드) */
@@ -326,13 +327,15 @@ export function findCores(
   const plusAtk = atkStock ? ceAtkOf(atkStock) : 0;
   const boostOn = plusAtk > 0 || !!ev;
   const allowDup = st.allowDup !== false;
+  const deadline = st.commandSearch && st.commandPreviewMs !== undefined ? performance.now() + st.commandPreviewMs : undefined;
+  const expired = () => deadline !== undefined && performance.now() >= deadline;
   let simulated = 0;
   let useCs = false; // 지금 계산에서 령주를 쓸 수 있는가(령주 없이 안 될 때만 켠다)
   let usePlan = st.npPlan !== false; // 지금 계산에서 보구 계획 탐색을 하는가
   // score: 클리어 여부가 아니라 준 대미지로 점수를 매기는 계산. 실패하더라도 어디까지 갔는지가 필요하므로 미리 걸러 내지 않는다.
   const run = (lineup: ActorCfg[], mc: MysticCode | null, score = false) => {
     simulated++;
-    return simulateBest(lineup, quest, rel, st.maxTurns, st.roll, { mc: mc?.skills, cardNp: st.cardNp, commandSpell: useCs, score: st.score, friendScore: st.friendScore, plan: usePlan, commandSearch: !score && st.commandSearch, prune: score ? false : st.prune, debuff: st.debuff });
+    return simulateBest(lineup, quest, rel, st.maxTurns, st.roll, { mc: mc?.skills, cardNp: st.cardNp, commandSpell: useCs, score: st.score, friendScore: st.friendScore, plan: usePlan, commandSearch: !score && st.commandSearch, prune: score ? false : st.prune, debuff: st.debuff, deadline });
   };
   const dmgOf = (s: SimResult) => s.log.reduce((n, t) => n + t.nps.reduce((m, x) => m + x.hits.reduce((k, h) => k + Math.min(h.dmg, h.hp), 0), 0), 0);
 
@@ -359,13 +362,19 @@ export function findCores(
   // ---- 마술예장 후보
   // 지정: 그 예장만. 자동: 예장 없이 먼저 해 보고, 안 되면 이 퀘스트에서 가장 도움이 되는 예장을 쓴다.
   const hasOc = (m: MysticCode) => m.skills.some((k) => k.fn.some((f) => f.t === 'replaceMember'));
-  const solo = dealers.map((d) => ({ d, sim: run([cfg(d, 'dealer')], st.mc ?? null, true) }));
-  const topD = solo.map((x) => ({ d: x.d, score: dmgOf(x.sim) })).sort((a, b) => b.score - a.score).map((x) => x.d);
+  const boss = deadline === undefined ? undefined : quest.waves.at(-1)?.reduce<EnemyDef | undefined>(
+    (a, b) => !a || (b.bars[0] ?? 0) > (a.bars[0] ?? 0) ? b : a, undefined);
+  const required = new Set(st.must);
+  const topD = dealers.map((d) => {
+    if (deadline === undefined) return { d, score: dmgOf(run([cfg(d, 'dealer')], st.mc ?? null, true)) };
+    const affinity = boss ? rel.classRelation[d.svt.cls]?.[boss.cls] ?? 1000 : 1000;
+    return { d, score: d.atk * affinity * (1 + 0.15 * d.npLv) + (required.has(d.svt.no) ? 1e9 : 0) };
+  }).sort((a, b) => b.score - a.score).map((x) => x.d);
   let mcList: (MysticCode | null)[] = [st.mc ?? null];
   if (st.mcAuto?.length) {
     // 대표 편성(대미지 상위 딜러 × 단독·캐스토리아 2기)으로 예장마다 점수를 매긴다
     const cas = allByNo.get(284);
-    const samples = topD.slice(0, 12).flatMap((d) => [[cfg(d, 'dealer')], ...(cas ? [[cfg(d, 'dealer'), lentCfg(cas), lentCfg(cas)]] : [])]);
+    const samples = topD.slice(0, deadline === undefined ? 12 : 0).flatMap((d) => [[cfg(d, 'dealer')], ...(cas ? [[cfg(d, 'dealer'), lentCfg(cas), lentCfg(cas)]] : [])]);
     let best: MysticCode | null = null, bestScore = -1;
     for (const m of st.mcAuto) {
       if (!m.skills.some((k) => k.fn.some((f) => f.t !== 'replaceMember'))) continue;
@@ -378,6 +387,7 @@ export function findCores(
     const lastSv = (f: { sv: unknown }) => { const v = f.sv as { Value?: number } | { Value?: number }[]; return (Array.isArray(v) ? v[v.length - 1] : v).Value ?? 0; };
     const chargeOf = (m: MysticCode) => m.skills.reduce((n, k) => n + k.fn.reduce((x, f) => x + (f.t === 'gainNp' ? lastSv(f) : 0), 0), 0);
     const buffOf = (m: MysticCode) => m.skills.reduce((n, k) => n + k.fn.reduce((x, f) => x + (f.b?.some((b) => ['upNpdamage', 'upAtk', 'upCommandall'].includes(b.t)) ? lastSv(f) * (f.tg === 'ptAll' ? 1.5 : 1) : 0), 0), 0);
+    if (deadline !== undefined) best = st.mcAuto.slice().sort((a, b) => buffOf(b) - buffOf(a))[0] ?? null;
     const chargers = st.mcAuto.filter((m) => chargeOf(m) >= 1000);
     const bigCharge = chargers.slice().sort((a, b) => chargeOf(b) - chargeOf(a) || buffOf(b) - buffOf(a))[0] ?? null;
     const buffCharge = chargers.slice().sort((a, b) => buffOf(b) - buffOf(a) || chargeOf(b) - chargeOf(a))[0] ?? null;
@@ -446,6 +456,7 @@ export function findCores(
    * 전투 결과는 누가 프렌드든 같다고 보고(프렌드는 풀스펙 가정) 내 서번트가 가장 많은 배치로 한 번만 계산한다.
    */
   const tryLineup = (slots: Slot[], mcs: (MysticCode | null)[]): number => {
+    if (expired()) return 0;
     // 커맨드 모드에서 추가한 서포터는 카드 확정이 가능한 편성에만 붙인다.
     if (slots.some((s) => (s.role === 'support' || s.sub) && extraSupports.has(s.no)) && !slots.some((s) => controllers.has(s.no))) return 0;
     const as = assignments(slots);
@@ -475,25 +486,26 @@ export function findCores(
       const topMc = mcs.length > 2 ? superMc : mcs[mcs.length - 1];
       const top = mcs.length > 1 || boostOn ? run(lu1, topMc) : null;
       if (top && !top.cleared) { noteFail(lu0.map((x) => x.svt.name), top); return null; }
-      const test = (mc: MysticCode | null, lineup: ActorCfg[]) => top && mc === topMc && lineup === lu1 ? top : run(lineup, mc);
+      const test = (mc: MysticCode | null, lineup: ActorCfg[]) => top && mc === topMc && lineup === lu1 ? top : expired() ? null : run(lineup, mc);
       // 되는 편성이면 가장 가벼운 조건부터 찾는다: 첫 예장(보통 없음)·예장 ATK 없음
       const first = test(mcs[0], lu0);
-      if (first.cleared) return { sim: first, mc: mcs[0], atk: false, lu: lu0 };
-      if (mcs.length === 1 && !boostOn) { noteFail(lu0.map((x) => x.svt.name), first); return null; }
+      if (first?.cleared) return { sim: first, mc: mcs[0], atk: false, lu: lu0 };
+      if (mcs.length === 1 && !boostOn) { if (first) noteFail(lu0.map((x) => x.svt.name), first); return null; }
       // 되는 것을 확인했으니 실제 조건을 찾는다: 마술예장만 → 예장 ATK만 → 둘 다
-      for (const m of mcs.slice(1)) { const r = test(m, lu0); if (r.cleared) return { sim: r, mc: m, atk: false, lu: lu0 }; }
+      for (const m of mcs.slice(1)) { const r = test(m, lu0); if (r?.cleared) return { sim: r, mc: m, atk: false, lu: lu0 }; }
       if (boostOn) {
         const r0 = test(mcs[0], lu1);
-        if (r0.cleared) return { sim: r0, mc: mcs[0], atk: true, lu: lu1 };
-        for (const m of mcs.slice(1)) { const r = test(m, lu1); if (r.cleared) return { sim: r, mc: m, atk: true, lu: lu1 }; }
+        if (r0?.cleared) return { sim: r0, mc: mcs[0], atk: true, lu: lu1 };
+        for (const m of mcs.slice(1)) { const r = test(m, lu1); if (r?.cleared) return { sim: r, mc: m, atk: true, lu: lu1 }; }
       }
-      noteFail(lu0.map((x) => x.svt.name), first);
+      if (first) noteFail(lu0.map((x) => x.svt.name), first);
       return null;
     };
     // 령주는 아껴 쓴다: 령주 없이 먼저 해 보고, 안 될 때만 령주를 쓴 계산을 한다
     const attempt = (f0: number) => {
+      if (expired()) return null;
       const plain = attemptBase(f0);
-      if (plain || !st.commandSpell) return plain && { ...plain, cs: false };
+      if (plain || !st.commandSpell || expired()) return plain && { ...plain, cs: false };
       useCs = true;
       const withCs = attemptBase(f0);
       useCs = false;
@@ -542,6 +554,44 @@ export function findCores(
   };
   const sup = (no: number, o: Partial<Slot> = {}): Slot => ({ no, role: 'support', ...o });
   const deal = (d: PoolEntry, o: Partial<Slot> = {}): Slot => ({ no: d.svt.no, role: 'dealer', ...o });
+
+  const packPart = (): CorePart => ({
+    cores: cores.map(pack), coresAtk: coresAtk.map(pack), simulated, bestFail, noOc: !!st.orderChange && !ocMc,
+    autoMc: st.mcAuto?.length ? (mcList.slice(1).map((m) => m!.name.replace(/^마술예장 /, '')).join(', ') || null) : undefined,
+  });
+  if (deadline !== undefined) {
+    // 카드 고정 요원과 딜러를 먼저 묶고, 여러 딜러·서포터에 고르게 시간을 쓴다.
+    const priority = (no: number) => 2 * Number(required.has(no)) + Number(byNo.has(no));
+    const rigs = [...controllers].sort((a, b) => priority(b) - priority(a));
+    const helpers = supports.filter((no) => !controllers.has(no)).sort((a, b) => priority(b) - priority(a)).slice(0, 12);
+    const candidates: { slots: Slot[]; rank: number }[] = [];
+    const add = (slots: Slot[], rank: number) => { candidates.push({ slots, rank }); };
+    const quickDealers = [...new Set([...topD.slice(0, 16), ...topD.filter((d) => controllers.has(d.svt.no))])];
+    for (const [i, d] of quickDealers.entries()) {
+      const main = deal(d, { boost: true });
+      const no = d.svt.no;
+      add([main], i);
+      for (const [j, rig] of rigs.entries()) {
+        if (rig === no && !allowDup) continue;
+        const control = sup(rig);
+        const rank = i + j * 2;
+        add([main, control], rank);
+        if (allowDup && rig !== no && byNo.has(rig)) add([main, control, sup(rig, { friendOnly: true })], rank);
+        for (const [k, helper] of helpers.entries()) if (helper !== no) add([main, control, sup(helper)], rank + 2 + k);
+      }
+      for (const [j, helper] of helpers.entries()) if (helper !== no) {
+        add([main, sup(helper)], i + 4 + j);
+        if (allowDup && byNo.has(helper)) add([main, sup(helper), sup(helper, { friendOnly: true })], i + 6 + j);
+      }
+    }
+    candidates.sort((a, b) => a.rank - b.rank);
+    for (const { slots } of candidates) {
+      if (expired()) break;
+      if (!mine()) continue;
+      tryLineup(slots, mcList);
+    }
+    return packPart();
+  }
 
   const total = dealers.filter((_, i) => !shard || i % shard.count === shard.index).length * combos.length;
   let done = 0;
@@ -639,10 +689,7 @@ export function findCores(
     }
   }
 
-  return {
-    cores: cores.map(pack), coresAtk: coresAtk.map(pack), simulated, bestFail, noOc: !!st.orderChange && !ocMc,
-    autoMc: st.mcAuto?.length ? (mcList.slice(1).map((m) => m!.name.replace(/^마술예장 /, '')).join(', ') || null) : undefined,
-  };
+  return packPart();
 }
 
 /** 2단계: 찾은 코어(여러 워커의 몫을 합친 것) 위에서 인연을 최적화해 결과를 만든다. */

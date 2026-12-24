@@ -82,6 +82,8 @@ interface SkillCtx {
 }
 
 export interface SimExtra {
+  /** 빠른 탐색의 종료 시각(performance.now 기준). */
+  deadline?: number;
   commandSearch?: boolean;
   /** 마술예장 스킬(없으면 미사용) */
   mc?: Skill[] | null;
@@ -1815,6 +1817,7 @@ const PLAN_BUDGET = 80;
  * 먼저 웨이브 수만큼의 턴으로 찾고, 안 되면 턴 제한까지 늘려 찾는다.
  */
 export function simulatePlan(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra & { maxTurns: number; roll: number }): SimResult | null {
+  if (opt.deadline !== undefined && performance.now() >= opt.deadline) return null;
   const total = countTotal(quest);
   if (!total) return null;
   const start = initState(front, quest, rel, opt);
@@ -1824,6 +1827,7 @@ export function simulatePlan(front: ActorCfg[], quest: QuestData, rel: Rel, opt:
   let budget = PLAN_BUDGET;
   const note = { spared: false };
   const go = (s: State, turn: number, limit: number, log: TurnLog[], pol: boolean): SimResult | null => {
+    if (opt.deadline !== undefined && performance.now() >= opt.deadline) return null;
     const head: TurnLog = { turn, wave: s.wave + 1, skills: [], nps: [] };
     let base = s;
     if (s.master && s.bench.length && s.actors.some((a) => a.cfg.swapOut)) { base = cloneState(s); orderChange(base, head); }
@@ -1843,6 +1847,7 @@ export function simulatePlan(front: ActorCfg[], quest: QuestData, rel: Rel, opt:
     if (slack) subsets.push([]); // 보구 없이 턴을 넘긴다(쿨타임·평타 NP를 기다린다)
     const allIn = lastWave && !slack;
     for (const sub of subsets) {
+      if (opt.deadline !== undefined && performance.now() >= opt.deadline) return null;
       const actors = fireOrder(sub.map((i) => base.actors[i]));
       const idx = actors.map((a) => base.actors.indexOf(a));
       const charge = idx.length === 1 ? idx : chargeOrder(base, idx);
@@ -2035,6 +2040,7 @@ export function simulateCommands(front: ActorCfg[], quest: QuestData, rel: Rel, 
   let budget = 1800;
   function visit(s: State, turn: number, log: TurnLog[], usedCrit: boolean): SimResult | null {
     if (budget <= 0 || turn > opt.maxTurns || quest.waves.length - s.wave > opt.maxTurns - turn + 1) return null;
+    if (opt.deadline !== undefined && performance.now() >= opt.deadline) return null;
     const head: TurnLog = { turn, wave: s.wave + 1, skills: [], nps: [] };
     const base = cloneState(s);
     openForms(base, head);
@@ -2100,6 +2106,7 @@ export function simulateCommands(front: ActorCfg[], quest: QuestData, rel: Rel, 
             if (nps.length) for (const order of permutations(nps.map((_, i) => i))) yield order.map((i) => nps[i]);
           })();
           for (const plan of plans) {
+            if (opt.deadline !== undefined && performance.now() >= opt.deadline) return null;
             for (const target of alive(charged)) {
               const battle = cloneState(charged), result = copyTurn(prefix);
               fireCommands(battle, plan, target.pos, result);
@@ -2363,6 +2370,7 @@ export function simulateBest(front: ActorCfg[], quest: QuestData, rel: Rel, maxT
   if (idx.length > 1) trials.push(idx.map((i): [number, number] => [i, 0]));
   let best = base;
   for (const forms of trials) {
+    if (extra.deadline !== undefined && performance.now() >= extra.deadline) break;
     const r = bestOf(withForms(front, forms), quest, rel, maxTurns, roll, extra);
     const wins = r.cleared !== best.cleared ? r.cleared : r.cleared ? r.turns < best.turns : r.broken > best.broken;
     if (wins) best = { ...r, forms, altNames: forms.map(([i, j]) => formOptions(front[i])[j].label) };

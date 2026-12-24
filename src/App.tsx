@@ -261,6 +261,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
   const [progress, setProgress] = useState<number | null>(null);
+  const [quickSearch, setQuickSearch] = useState(false);
   const [output, setOutput] = useState<(SearchOutput & { servants: ResultServant[] }) | null>(null);
   const [resultFilter, setResultFilter] = useState<{ no: number; results: PartyResult[] | null } | null>(null);
   const workers = useRef<Worker[]>([]);
@@ -295,9 +296,11 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
     if (r.candidates.length === 1) void pick(r.candidates[0]);
   };
 
-  const run = () => {
+  const run = (full = false) => {
     if (!quest) return;
     stopWorkers();
+    const quick = !!prefs.commandSearch && !full && quest.waves.length > 0;
+    setQuickSearch(quick);
     // 편성 찾기는 워커 여러 개가 나눠 맡고(코어 수 - 1, 최대 8), 다 끝나면 한 워커가 합쳐서 인연을 최적화한다
     const count = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
     const ws = Array.from({ length: count }, () => new SearchWorker());
@@ -306,6 +309,12 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
     const prog = ws.map(() => [0, 1]);
     const parts: CorePart[] = [];
     ws.forEach((w, index) => {
+      w.onerror = () => {
+        if (workers.current !== ws) return;
+        stopWorkers();
+        setProgress(null);
+        setErr('파티 탐색 중 오류가 발생했습니다. 다시 시도해 주세요.');
+      };
       w.onmessage = (ev: MessageEvent<WorkerReply>) => {
         if (workers.current !== ws) return; // 새 계산이 시작됐다
         const message = ev.data;
@@ -353,6 +362,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
       friendCe: fNo && fNo !== 'np' && fNo !== 'auto' ? { no: Number(fNo), mlb: fMlb === '1' } : null, friendCeAuto: fNo === 'auto', friendStartNp: fNo === 'np' ? Number(fMlb) : 0, topN: 10, teapot: prefs.teapot,
       // 마술예장: -1 자동 선택, 0 사용 안 함, 그 외 지정
       mc: data.mcs.find((m) => m.id === prefs.mc) ?? null, mcAuto: prefs.mc === -1 ? data.mcs : undefined, orderChange: prefs.oc, commandSpell: !!prefs.cs, npPlan: prefs.npPlan ?? true, commandSearch: prefs.commandSearch, cardNp: prefs.cardNp, debuff: !!prefs.debuff, allowDup: prefs.allowDup,
+      commandPreviewMs: quick ? 15_000 : undefined,
       // 퀘스트가 편성을 강제하는 서번트는 검색 쪽에서 더한다(막간의 이야기·강화 퀘스트라고 해서 그 서번트가 필수인 것은 아니다)
       must: prefs.must ?? [],
       // 인연 우선 서번트: 인연 MAX로 표시한 서번트는 받을 인연이 없으므로 뺀다
@@ -626,8 +636,12 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
           </div>
         )}
         <div className="row">
-          <button className="primary" disabled={!quest || (!quest.waves.length && !quest.survive) || progress !== null} onClick={run}>최적 파티 찾기</button>
-          {progress !== null && <progress value={progress} max={1} />}
+          <button className="primary" disabled={!quest || (!quest.waves.length && !quest.survive) || progress !== null} onClick={() => run()}>최적 파티 찾기</button>
+          {progress !== null && <>
+            <progress aria-label="파티 탐색 진행 상태" value={quickSearch || progress >= 1 ? undefined : progress} max={1} />
+            <span role="status" className="muted small">{quickSearch ? '커맨드 편성 빠른 탐색 중' : progress >= 1 ? '추가 편성 확인 중' : '파티 탐색 중'}</span>
+            <button onClick={() => { stopWorkers(); setProgress(null); }}>탐색 중지</button>
+          </>}
         </div>
         {err && <p className="error">{err}</p>}
       </section>
@@ -635,13 +649,17 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
       {output && quest && (
         <section className="card">
           <h2>3. 추천 파티</h2>
+          {quickSearch && <div className="row">
+            <p className="muted small">빠른 탐색에서는 전열 위주로 확인했습니다. 퇴장·후열 교체를 포함한 더 많은 조합은 전체 범위에서 확인할 수 있습니다.</p>
+            {prefs.commandSearch && <button onClick={() => run(true)}>전체 범위 탐색</button>}
+          </div>}
           <p className="muted small">{quest.waves.length ? <>전투 조합 {output.simulated.toLocaleString()}개를 계산했고, 그중 {prefs.maxTurns}턴 안에 클리어되는 조합은 {output.feasible.toLocaleString()}개입니다.</> : '쓰러뜨려야 하는 적이 없는 전투라 전투 계산 없이 인연 포인트가 가장 큰 구성을 골랐습니다.'}
             {output.autoFriendCe !== undefined && (output.autoFriendCe ? ` 프렌드 예장 자동 선택: "${output.autoFriendCe}"(최대해방)을 낀 프렌드를 빌릴 때 인연이 가장 큽니다.` : ' 프렌드 예장 자동 선택: 도움이 되는 인연 예장이 없었습니다.')}
             {output.autoMc !== undefined && (output.autoMc ? ` 마술예장 자동 선택: 예장 없이 안 되는 편성에는 "${output.autoMc}"을(를) 썼습니다.` : ' 마술예장 자동 선택: 도움이 되는 예장이 없었습니다.')}</p>
           {output.note && <div className="warn"><p>{output.note}</p></div>}
           {!output.results.length && !output.note && (
             <div className="warn">
-              <p>{prefs.ev3 || prefs.ev4 || prefs.ev5 ? '고른 예장 조건으로' : '인연 예장만 끼고'} {prefs.maxTurns}턴 안에 {prefs.commandSearch ? '보구·커맨드로' : '보구로'} 정리할 수 있는 조합을 찾지 못했습니다.</p>
+              <p>{quickSearch && '빠른 탐색 범위에서 '}{prefs.ev3 || prefs.ev4 || prefs.ev5 ? '고른 예장 조건으로' : '인연 예장만 끼고'} {prefs.maxTurns}턴 안에 {prefs.commandSearch ? '보구·커맨드로' : '보구로'} 정리할 수 있는 조합을 찾지 못했습니다.</p>
               <p className="small">
                 {prefs.commandSearch ? '커맨드 탐색은 카드가 확정된 턴의 평타만 계산합니다. ' : '평타를 섞으려면 커맨드 탐색을 켜세요. '}시도해 볼 것:
                 {prefs.mc === 0 && ' 마술예장을 자동 선택으로 ·'}
