@@ -66,6 +66,16 @@ const lowerFriend = findCores(owned, candidates, [], banquet, rel, {
 assert.ok([...lowerFriend.cores, ...lowerFriend.coresAtk].some((c) =>
   c.lu.some((a) => a.no === himiyo.no && !a.friend && a.role === 'dealer')
   && c.lu.some((a) => a.no === melusine.no && a.role === 'dealer')));
+const oberon = servants.find((s) => s.no === 316)!;
+const borrowed = search([owned[1], { svt: oberon, npLv: 1, skillLv: 10, atk: oberon.atk.max + 1000, weight: 1, startNp: 2000, reload: 3 }],
+  [melusine, oberon, himiyo], [], banquet, rel, {
+    ...banquetSettings, commandPreviewMs: 15_000, mc: null, mcAuto: mcs, must: [312],
+    friendNpLv: 1, friendLv: 90, friendAppendNp: 0, friendReload: 0, debuff: true,
+    costCap: 114, plainCe: { r3: 0, r4: 0, r5: 5 }, eventCe: { count: 3, np: 5000, power: 0, cost: 12 },
+  });
+assert.ok(borrowed.results.some((r) => r.front.some((m) => m.friend && m.svt.no === himiyo.no)
+  && r.sim.log[1].nps.length === 0 && r.sim.log[1].commands?.some((c) => c.crit)
+  && r.sim.log[2].nps.length > 0));
 
 const saberBoard = read<ClassBoard[]>('boards.json').find((b) => b.cls.includes('saber'))!;
 assert.deepEqual(boardScore(saberBoard), [200, 200, 200, 100, 200, 400, 600, 100, 500, 500]);

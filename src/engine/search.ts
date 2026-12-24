@@ -371,6 +371,7 @@ export function findCores(
     return { d, score: d.atk * affinity * (1 + 0.15 * d.npLv) + (required.has(d.svt.no) ? 1e9 : 0) };
   }).sort((a, b) => b.score - a.score).map((x) => x.d);
   let mcList: (MysticCode | null)[] = [st.mc ?? null];
+  let mixedMc: MysticCode | undefined;
   if (st.mcAuto?.length) {
     // 대표 편성(대미지 상위 딜러 × 단독·캐스토리아 2기)으로 예장마다 점수를 매긴다
     const cas = allByNo.get(284);
@@ -393,7 +394,15 @@ export function findCores(
     const buffCharge = chargers.slice().sort((a, b) => buffOf(b) - buffOf(a) || chargeOf(b) - chargeOf(a))[0] ?? null;
     const starCharge = (m: MysticCode) => m.skills.reduce((n, k) => n + k.fn.reduce((sum, f) => sum + (f.t === 'gainStar' ? lastSv(f) : 0), 0), 0);
     const starMc = st.commandSearch ? st.mcAuto.filter((m) => starCharge(m) > 0).sort((a, b) => starCharge(b) - starCharge(a))[0] : undefined;
-    mcList = [null, ...new Set([best, bigCharge, buffCharge, starMc].filter((m): m is MysticCode => !!m))];
+    // 크리티컬 웨이브와 보구 웨이브를 나눠 맡을 때 각각 쓸 수 있는 공격력·보구 위력 버프를 본다.
+    const mixedBuffs = (m: MysticCode) => {
+      const funcs = m.skills.flatMap((k) => k.fn);
+      const attack = Math.max(0, ...funcs.filter((f) => f.b?.some((b) => b.t === 'upAtk')).map(lastSv));
+      const np = Math.max(0, ...funcs.filter((f) => f.b?.some((b) => b.t === 'upNpdamage')).map(lastSv));
+      return attack * np;
+    };
+    mixedMc = st.commandSearch ? st.mcAuto.filter((m) => mixedBuffs(m) > 0).sort((a, b) => mixedBuffs(b) - mixedBuffs(a))[0] : undefined;
+    mcList = [null, ...new Set([best, bigCharge, buffCharge, starMc, mixedMc].filter((m): m is MysticCode => !!m))];
   }
   // 후보 예장의 스킬을 모두 가진 가상의 예장: '어느 예장으로도 안 된다'를 한 번에 가려내는 데 쓴다
   const superMc: MysticCode = { id: -1, name: '', skills: mcList.filter((m): m is MysticCode => !!m).flatMap((m) => m.skills) };
@@ -483,8 +492,14 @@ export function findCores(
       const lu1 = boostOn ? mk(true) : lu0;
       // 대부분의 편성은 실패한다. 그래서 가장 유리한 조건(예장 ATK + 후보 예장의 스킬을 전부 가진 가상의 예장)부터
       // 계산해, 그걸로도 안 되면 한 번에 포기한다.
-      const topMc = mcs.length > 2 ? superMc : mcs[mcs.length - 1];
-      const top = mcs.length > 1 || boostOn ? run(lu1, topMc) : null;
+      let topMc = mcs.length > 2 ? superMc : mcs[mcs.length - 1];
+      let top = mcs.length > 1 || boostOn ? run(lu1, topMc) : null;
+      // 가상 예장은 버프 선택·소비 시점이 달라 실제 예장으로만 성립하는 진행을 놓칠 수 있다.
+      if (top && !top.cleared && topMc === superMc && mixedMc && mcs.includes(mixedMc)
+        && slots.some((s) => controllers.has(s.no)) && !expired()) {
+        topMc = mixedMc;
+        top = run(lu1, topMc);
+      }
       if (top && !top.cleared) { noteFail(lu0.map((x) => x.svt.name), top); return null; }
       const test = (mc: MysticCode | null, lineup: ActorCfg[]) => top && mc === topMc && lineup === lu1 ? top : expired() ? null : run(lineup, mc);
       // 되는 편성이면 가장 가벼운 조건부터 찾는다: 첫 예장(보통 없음)·예장 ATK 없음
