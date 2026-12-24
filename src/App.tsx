@@ -4,20 +4,19 @@ import SearchWorker from './worker.ts?worker&inline';
 import UpdateWorker from './update.worker.ts?worker&inline';
 import { DATA_FMT, REGION_KO, latestVer, loadCached, saveCached, type Dataset, type Region } from './update.ts';
 import { fetchQuest, namuQuery, resolveQuest, type Candidate } from './engine/quest.ts';
-import { EVENT_CE_NO, eventBonusOf } from './engine/search.ts';
+import { EVENT_CE_NO, autoEventCE, eventBonusOf } from './engine/search.ts';
 import type { CEStock, CorePart, PartyResult, PoolEntry, ResultServant, SearchOutput, Settings } from './engine/search.ts';
 import type { WorkerMessage, WorkerReply } from './worker.ts';
-import type { BondCE, EnemyDef, MysticCode,QuestData, Rel, Servant, War } from './engine/types.ts';
+import type { BondCE, CEBuffs, EnemyDef, EventCEBuild, MysticCode, QuestData, Rel, Servant, War } from './engine/types.ts';
 
 type Data = Dataset;
 import { boardScore, importLogin, raiseTo90, rosterAtk, rosterGrand, rosterReload, rosterStartNp, type Roster, type RosterEntry, type Stock } from './engine/importLogin.ts';
 
 interface Prefs {
   commandSearch?: boolean;
-  /** 이벤트 예장(딜러용): 시작 NP(10000 = 100%), 공격 위력 UP(천분율), 가진 장수 */
-  evNp?: number; evPower?: number; evCount?: number;
-  /** 인연 예장 대신 끼우는 이벤트 예장의 등급별 장수(효과·ATK 0, 코스트만 계산) */
+  /** 인연 예장 대신 끼우는 이벤트 예장의 등급별 장수. */
   ev3?: number; ev4?: number; ev5?: number;
+  eventCEBuilds?: Record<number, EventCEBuild>;
   /** 이벤트 보너스(서번트별 공격 위력 UP·인연 획득량 UP)를 자동으로 적용한다(기본 켬) */
   evAuto?: boolean;
   poolMode: 'all' | 'owned'; maxTurns: number; costCap: number; roll: number; append2: boolean; append5: boolean; fAppend2: boolean; fAppend5: boolean; fou: number;
@@ -97,8 +96,8 @@ function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Regio
       return r.json();
     });
     const base: Promise<Data> = embedded ? Promise.resolve(embedded)
-      : Promise.all(['servants.json', 'ces.json', 'wars.json', 'names.json', 'rel.json', 'mcs.json', 'boards.json', 'meta.json', ...(region === 'JP' ? ['ko.json'] : [])].map(get))
-        .then(([servants, ces, wars, names, rel, mcs, boards, meta, ko]) => ({ servants, ces, wars, names, rel, mcs, boards, meta, ...(ko ? { ko } : {}) }));
+      : Promise.all(['servants.json', 'ces.json', 'eventCes.json', 'wars.json', 'names.json', 'rel.json', 'mcs.json', 'boards.json', 'meta.json', ...(region === 'JP' ? ['ko.json'] : [])].map(get))
+        .then(([servants, ces, eventCes, wars, names, rel, mcs, boards, meta, ko]) => ({ servants, ces, eventCes, wars, names, rel, mcs, boards, meta, ...(ko ? { ko } : {}) }));
     base.then(async (b) => {
       if (!b.meta?.ver) b.meta = { ver: { hash: '', timestamp: 0 }, builtAt: 0 };
       // 이전에 이 브라우저에서 받아 둔 더 새로운 데이터가 있으면 그것을 쓴다
@@ -220,6 +219,17 @@ function buildPool(data: Data, roster: Roster, prefs: Prefs): PoolEntry[] {
 const bondLvOf = (r: RosterEntry) => r.bond ?? (r.bond15 ? 15 : r.bondMax ? 10 : 0);
 const pctText = (v: number) => `+${v / 10}%`;
 
+function eventEffectsText(ev: { atk?: number; np: number; power: number; buffs?: CEBuffs }) {
+  const names = { buster: '버스터', arts: '아츠', quick: '퀵', extra: '엑스트라',
+    attack: '공격력', npDamage: '보구 위력', critical: '크리티컬 위력', npGain: 'NP 획득량' };
+  const buffs = (Object.keys(names) as (keyof typeof names)[]).flatMap((k) => ev.buffs?.[k] ? [`${names[k]} ${pctText(ev.buffs[k])}`] : []);
+  const traitNames: Record<number, string> = { 300: '질서', 301: '혼돈', 3011: '독 상태' };
+  for (const b of ev.buffs?.special ?? []) buffs.push(`${traitNames[b.traits[0]] ?? '조건부'} 특공 ${pctText(b.value)}`);
+  return [ev.atk ? `ATK +${ev.atk.toLocaleString()}` : '', ev.np ? `시작 NP +${ev.np / 100}%` : '',
+    ev.buffs?.turnNp ? `매 턴 NP +${ev.buffs.turnNp / 100}%` : '',
+    ev.power ? `이벤트 특공 ${pctText(ev.power)}` : '', ...buffs].filter(Boolean).join(' · ');
+}
+
 /** 이 퀘스트에서 이벤트 보너스를 받는 서번트를 종류·수치별로 묶는다(풀에 있는 서번트만) */
 function eventBonusGroups(servants: Servant[], roster: Roster, quest: QuestData, at: number | undefined): { label: string; names: string[] }[] {
   const groups = new Map<string, string[]>();
@@ -264,6 +274,12 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
   const [quickSearch, setQuickSearch] = useState(false);
   const [output, setOutput] = useState<(SearchOutput & { servants: ResultServant[] }) | null>(null);
   const [resultFilter, setResultFilter] = useState<{ no: number; results: PartyResult[] | null } | null>(null);
+  const eventCe = useMemo(() => autoEventCE(data.eventCes ?? [], quest, prefs.eventCEBuilds), [data.eventCes, quest, prefs.eventCEBuilds]);
+  const event5 = prefs.ev5 ?? (eventCe && (prefs.ev3 ?? 0) + (prefs.ev4 ?? 0) < 5 ? 1 : 0);
+  const setEventCEBuild = (no: number, change: Partial<EventCEBuild>) => setPrefs((p) => ({
+    ...p,
+    eventCEBuilds: { ...p.eventCEBuilds, [no]: { level: 1, mlb: true, ...p.eventCEBuilds?.[no], ...change } },
+  }));
   const workers = useRef<Worker[]>([]);
   const stopWorkers = () => { for (const w of workers.current) w.terminate(); workers.current = []; };
   const set = <K extends keyof Prefs>(k: K, v: Prefs[K]) => setPrefs((p) => ({ ...p, [k]: v }));
@@ -369,10 +385,9 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
       focus: (prefs.focus ?? []).filter((no) => !(roster[no]?.owned && (roster[no].bondMax || roster[no].bond15))),
       // 제외할 서번트: 내 파티에서만 뺀다(프렌드로는 빌릴 수 있다)
       exclude: prefs.exclude ?? [],
-      // 이벤트 예장: 5성 예장(코스트 12)으로 본다
-      eventCe: (prefs.evNp || prefs.evPower) ? { np: prefs.evNp ?? 0, power: prefs.evPower ?? 0, count: prefs.evCount ?? 1, cost: 12 } : null,
+      eventCe: eventCe && event5 > 0 ? { ...eventCe, count: event5 } : null,
       // 인연 예장 대신 끼우는 이벤트 예장: 칸과 코스트만 차지한다
-      plainCe: { r3: prefs.ev3 ?? 0, r4: prefs.ev4 ?? 0, r5: prefs.ev5 ?? 0 },
+      plainCe: { r3: prefs.ev3 ?? 0, r4: prefs.ev4 ?? 0, r5: event5 },
       // 이벤트 보너스: 지금 진행 중인 것만 자동으로 적용한다
       eventAt: (prefs.evAuto ?? true) ? Math.floor(Date.now() / 1000) : undefined,
     };
@@ -524,32 +539,37 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
               <option value={0}>없음 — 확정 클리어</option><option value={500}>5%</option><option value={1000}>10%</option>
             </select>
           </label>
-          <label title="인연 예장 대신 끼울 이벤트 예장 장수입니다. 아래에서 딜러용으로 쓰는 ★5 예장도 이 장수에 우선 포함합니다. 그 외에는 코스트(★3 5, ★4 9, ★5 12)만 계산하고 남는 칸은 인연 예장으로 채웁니다.">이벤트 예장 (인연 예장 대신)
-            <span className="evrow">
-              {([['ev3', 3], ['ev4', 4], ['ev5', 5]] as const).map(([k, star]) => {
-                const v = prefs[k] ?? 0;
-                const max = 5 - ((prefs.ev3 ?? 0) + (prefs.ev4 ?? 0) + (prefs.ev5 ?? 0) - v);
-                return (
-                  <select key={k} aria-label={`★${star} 이벤트 예장 장수`} value={v} onChange={(e) => set(k, Number(e.target.value))}>
-                    {Array.from({ length: max + 1 }, (_, n) => <option key={n} value={n}>★{star} {n}장</option>)}
-                  </select>
-                );
-              })}
-            </span>
-          </label>
-          <label title="클리어에 필요할 때 내 딜러가 장착합니다. 위에서 ★5 5장, 여기서 차지 30% 3장을 고르면 ★5 5장 중 최대 3장에 차지 효과를 적용합니다. 위의 ★5 장수를 초과해 장착하면 초과분은 남는 슬롯을 사용합니다.">딜러용 이벤트 예장 (차지·특공, ★5 장수에 포함)
-            <span className="evrow">
-              <select value={prefs.evNp ?? 0} onChange={(e) => set('evNp', Number(e.target.value))}>
-                <option value={0}>차지 0%</option><option value={3000}>차지 30%</option><option value={5000}>차지 50%</option>
-              </select>
-              <select value={prefs.evPower ?? 0} onChange={(e) => set('evPower', Number(e.target.value))}>
-                <option value={0}>특공 0%</option><option value={1000}>특공 100%</option><option value={2000}>특공 200%</option>
-              </select>
-              <select className="cnt" value={prefs.evCount ?? 1} onChange={(e) => set('evCount', Number(e.target.value))} disabled={!prefs.evNp && !prefs.evPower}>
-                {[1, 2, 3].map((n) => <option key={n} value={n}>{n}장</option>)}
-              </select>
-            </span>
-          </label>
+          <div>
+            <label title="인연 예장 대신 끼울 이벤트 예장 장수입니다. 보상 예장은 ★5 장수에 먼저 포함합니다.">이벤트 예장 (인연 예장 대신)
+              <span className="evrow">
+                {([['ev3', 3], ['ev4', 4], ['ev5', 5]] as const).map(([k, star]) => {
+                  const v = k === 'ev5' ? event5 : prefs[k] ?? 0;
+                  const max = 5 - ((prefs.ev3 ?? 0) + (prefs.ev4 ?? 0) + event5 - v);
+                  return (
+                    <select key={k} aria-label={`★${star} 이벤트 예장 장수`} value={v} onChange={(e) => set(k, Number(e.target.value))}>
+                      {Array.from({ length: max + 1 }, (_, n) => <option key={n} value={n}>★{star} {n}장</option>)}
+                    </select>
+                  );
+                })}
+              </span>
+            </label>
+            {eventCe && event5 > 0 && <fieldset className="event-ce-build">
+              <legend>{eventCe.name} (자동 선택)</legend>
+              <div className="row">
+                <label>예장 레벨
+                  <input type="number" min={1} max={eventCe.maxLevel} value={eventCe.level} onChange={(e) => {
+                    const level = e.target.valueAsNumber;
+                    if (Number.isFinite(level)) setEventCEBuild(eventCe.no, { level: Math.min(eventCe.maxLevel, Math.max(1, Math.trunc(level))) });
+                  }} />
+                </label>
+                <label className="check">
+                  <input type="checkbox" checked={eventCe.mlb} onChange={(e) => setEventCEBuild(eventCe.no, { mlb: e.target.checked })} />
+                  최대해방 (풀돌)
+                </label>
+              </div>
+              <span className="small muted">{eventEffectsText(eventCe)}</span>
+            </fieldset>}
+          </div>
           <label>찻주전자
             <select value={prefs.teapot} onChange={(e) => set('teapot', Number(e.target.value))}>
               <option value={1}>사용 안 함</option><option value={2}>인연 2배</option><option value={3}>인연 3배</option>
@@ -659,7 +679,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
           {output.note && <div className="warn"><p>{output.note}</p></div>}
           {!output.results.length && !output.note && (
             <div className="warn">
-              <p>{quickSearch && '빠른 탐색 범위에서 '}{prefs.ev3 || prefs.ev4 || prefs.ev5 ? '고른 예장 조건으로' : '인연 예장만 끼고'} {prefs.maxTurns}턴 안에 {prefs.commandSearch ? '보구·커맨드로' : '보구로'} 정리할 수 있는 조합을 찾지 못했습니다.</p>
+              <p>{quickSearch && '빠른 탐색 범위에서 '}{prefs.ev3 || prefs.ev4 || event5 ? '고른 예장 조건으로' : '인연 예장만 끼고'} {prefs.maxTurns}턴 안에 {prefs.commandSearch ? '보구·커맨드로' : '보구로'} 정리할 수 있는 조합을 찾지 못했습니다.</p>
               <p className="small">
                 {prefs.commandSearch ? '커맨드 탐색은 카드가 확정된 턴의 평타만 계산합니다. ' : '평타를 섞으려면 커맨드 탐색을 켜세요. '}시도해 볼 것:
                 {prefs.mc === 0 && ' 마술예장을 자동 선택으로 ·'}
@@ -788,7 +808,7 @@ function Result({ r, rank, base, wait, raise, selectedNo }: { r: PartyResult; ra
           {m.ce ? (
             <>
               <Face src={m.ce.ce.face} name={m.ce.ce.name} />
-              <span className="small">{m.ce.ce.name}{m.ce.ce.rarity === 5 && !m.ce.mlb ? ' (미해방)' : ''}</span>
+              <span className="small">{m.ce.ce.name}{!m.ce.mlb && (m.ce.ce.rarity === 5 || m.ce.ce.no === EVENT_CE_NO) ? ' (미해방)' : ''}</span>
             </>
           ) : <span className="small muted">{m.guest ? 'NPC 고정 예장 (인연 효과 없음)' : m.friend && !m.npc ? '인연 예장 없음' : '예장 없음'}</span>}
         </div>
@@ -830,7 +850,7 @@ function Result({ r, rank, base, wait, raise, selectedNo }: { r: PartyResult; ra
         <div className="log">
           <p className="small muted">
             예장의 인연 효과는 누가 껴도 같습니다(파티 전체 적용).
-            {r.eventCe ? ` 단, "${r.eventCe.name}"은(는) ${r.eventCe.dealers.join(', ')}에게 끼워야 클리어됩니다(인연 효과 없음, 코스트 12로 계산).` : r.atkCe ? ` 단, "${r.atkCe.ce.name}" 예장은 ${r.atkCe.dealer}에게 끼우세요. 이 예장의 ATK +${r.atkCe.atk.toLocaleString()}까지 더해야 클리어됩니다.` : ' ATK가 붙은 예장은 딜러에게 끼우면 여유가 생깁니다.'}
+            {r.eventCe ? ` ${r.eventCe.dealers.join(', ')}에게 "${r.eventCe.name}"을 장착하세요. 적용 효과는 ${eventEffectsText(r.eventCe)}이고 장당 코스트는 ${r.eventCe.cost}입니다.` : r.atkCe ? ` 단, "${r.atkCe.ce.name}" 예장은 ${r.atkCe.dealer}에게 끼우세요. 이 예장의 ATK +${r.atkCe.atk.toLocaleString()}까지 더해야 클리어됩니다.` : ' ATK가 붙은 예장은 딜러에게 끼우면 여유가 생깁니다.'}
             {' '}스킬 순서는 시뮬레이터가 고른 한 가지 예시입니다.
           </p>
           {r.sim.log.map((t) => (

@@ -1644,6 +1644,7 @@ function masterActor(skills: Skill[]): Actor {
 }
 
 const SCORE_CARD = [4002, 4001, 4003]; // 버스터, 아츠, 퀵 카드 특성
+const CE_CARD = { buster: 4002, arts: 4001, quick: 4003, extra: 4004 } as const;
 
 // 선쿨타임이 있는 스킬은 그만큼 기다려야 쓸 수 있다
 const mkActor = (cfg: ActorCfg): Actor => ({
@@ -1670,6 +1671,19 @@ function initState(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra 
     if (lv > 0) for (const fn of a.cfg.svt.append3?.attack ?? []) applyFn(s, a, fn, lv - 1, a);
     // 이벤트 예장의 공격 위력 UP(이벤트 특공): 조건 없이 전투 내내 걸린다
     if (a.cfg.power) applyFn(s, a, { t: 'addStateShort', tg: 'self', sv: { Rate: 1000, Turn: -1, Count: -1, Value: a.cfg.power }, b: [{ t: 'upDamage' }] }, 0, a);
+    const ce = a.cfg.ceBuffs;
+    if (ce) {
+      const permanent = (val: number | undefined, d: Buff['d']) => {
+        if (val) a.buffs.push({ t: d.t, val, turn: -1, count: -1, d });
+      };
+      for (const color of Object.keys(CE_CARD) as (keyof typeof CE_CARD)[]) permanent(ce[color], { t: 'upCommandall', cs: [CE_CARD[color]] });
+      permanent(ce.attack, { t: 'upAtk' });
+      permanent(ce.npDamage, { t: 'upNpdamage', v: [3030] });
+      permanent(ce.critical, { t: 'upCriticaldamage' });
+      permanent(ce.npGain, { t: 'upDropnp' });
+      permanent(ce.turnNp, { t: 'regainNp' });
+      for (const b of ce.special ?? []) permanent(b.value, { t: b.active ? 'upDamageIndividualityActiveonly' : 'upDamage', co: b.traits });
+    }
   }
   // 버프 부여 성공률을 깎는 패시브는 전투가 시작된 뒤에 쓰는 스킬·보구부터 적용한다(위의 패시브 부여에는 걸지 않는다)
   s.auraOn = true;
@@ -2320,6 +2334,7 @@ function npSupplyBy(front: ActorCfg[], q: { td3: number; td1: number }, T: numbe
     });
     for (const fn of c.svt.np?.fn ?? []) if (!fn.t.startsWith('damageNp')) take(fn, c.npLv - 1, c, T);
     for (const fn of c.svt.passive) take(fn, 0, c, 1);
+    give('self', c, (c.ceBuffs?.turnNp ?? 0) * Math.max(0, T - 1));
   }
   for (const sk of master) {
     const uses = usesOf(cdOf(sk, 10, false), cut);
@@ -2332,7 +2347,7 @@ function npSupplyBy(front: ActorCfg[], q: { td3: number; td1: number }, T: numbe
   for (const c of users) {
     const np = c.svt.np!;
     // 보구 한 번의 NP 회수 상한: 걸릴 수 있는 버프가 모두 걸리고 모든 히트가 오버킬
-    let card = 0, gain = 0;
+    let card = (c.ceBuffs?.[np.card] ?? 0) / 1000, gain = (c.ceBuffs?.npGain ?? 0) / 1000;
     const sc = (c.npc ? undefined : c.friend ? extra.friendScore : extra.score)?.[c.svt.cls];
     if (sc) card += (sc[SCORE_CARD.indexOf(CARD_TRAIT[np.card])] ?? 0) / 1000;
     for (const b of cardBuffs) {

@@ -50,7 +50,8 @@ export function koNames(files) {
     for (const n of s.noblePhantasms || []) ko.np[n.id] = n.name;
   }
   for (const c of files['ce.json'] || []) {
-    if (c.skills.some((sk) => sk.functions.some((f) => f.funcType === 'servantFriendshipUp'))) ko.ce[c.id] = c.name;
+    if (c.collectionNo > 0 && c.skills.some((sk) => sk.functions.some((f) =>
+      f.funcType === 'servantFriendshipUp' || ceEventIds(f).length))) ko.ce[c.id] = c.name;
   }
   for (const w of files['KR_nice_war.json'] || []) {
     // 이벤트는 두 서버의 개최 시기가 달라 겹치지 않는다. 메인 인터루드는 상설이라 양쪽에 같은 id로 있다.
@@ -676,6 +677,60 @@ export function makeCompact(triggerSkills) {
  * raw.region: 'KR'(기본) 또는 'JP'. raw.ko: koNames()의 결과(일본 서버 데이터의 이름을 한국어로 바꿀 때만 준다).
  * 반환: { servants, ces, wars, mcs, boards, names, rel }
  */
+const ceEventIds = (f) => [...(f.funcGroup ?? []).map((g) => g.eventId), f.svals?.[0]?.EventId].filter((id) => id > 0);
+
+/** 전투 계산이 지원하는 예장 효과만 뽑는다. 드롭·적 증원 등은 이벤트 분류에 이용한다. */
+export function eventCEPresets(equips, nameOf = (c) => c.name) {
+  const colorOf = { 4001: 'arts', 4002: 'buster', 4003: 'quick', 4004: 'extra' };
+  const buffOf = { upAtk: 'attack', upNpdamage: 'npDamage', upCriticaldamage: 'critical', upDropnp: 'npGain', regainNp: 'turnNp' };
+  return equips.flatMap((c) => {
+    if (c.collectionNo <= 0 || ![3, 4, 5].includes(c.rarity) || c.lvMax <= 1) return [];
+    const events = [...new Set(c.skills.flatMap((sk) => sk.functions.flatMap(ceEventIds)))];
+    if (!events.length) return [];
+    const effects = [false, true].map((mlb) => {
+      // 최대해방으로 효과가 추가되거나 바뀌어도 일반 효과와 중복되지 않게 스킬 슬롯별로 고른다.
+      const bySlot = new Map();
+      for (const sk of c.skills) {
+        if (sk.condLimitCount >= 4 && !mlb) continue;
+        const prev = bySlot.get(sk.num);
+        if (!prev || sk.condLimitCount > prev.condLimitCount ||
+          (sk.condLimitCount === prev.condLimitCount && sk.priority > prev.priority)) bySlot.set(sk.num, sk);
+      }
+      const buffs = {}, power = [];
+      let np = 0;
+      for (const f of [...bySlot.values()].flatMap((sk) => sk.functions)) {
+        const sv = f.svals?.[0];
+        if (f.funcTargetType !== 'self' || sv?.Rate !== 1000 || !(sv.Value > 0) || f.functvals?.length) continue;
+        const traits = (f.funcquestTvals ?? []).map((t) => t.id);
+        if (f.funcType === 'gainNp' && !traits.length && !f.funcGroup?.length) np += sv.Value;
+        if (!['addState', 'addStateShort'].includes(f.funcType) || sv.Turn !== -1 || sv.Count !== -1) continue;
+        for (const b of f.buffs ?? []) {
+          const self = b.ckSelfIndv ?? [], target = b.ckOpIndv ?? [];
+          if (['upDamage', 'upDamageIndividuality', 'upDamageIndividualityActiveonly'].includes(b.type)) {
+            if (!self.length && !target.length && !b.tvals?.length) {
+              for (const event of new Set(ceEventIds(f))) power.push({ event, traits, value: sv.Value });
+            }
+            if (!self.length && !traits.length && !f.funcGroup?.length && target.length === 1 && !target[0].negative) {
+              (buffs.special ??= []).push({ traits: [target[0].id], value: sv.Value, active: b.type !== 'upDamage' });
+            }
+            continue;
+          }
+          if (target.length || self.some((v) => v.negative || !colorOf[v.id])) continue;
+          if (traits.length || f.funcGroup?.length) continue;
+          const key = b.type === 'upCommandall' ? colorOf[b.tvals?.find((t) => colorOf[t.id])?.id] : buffOf[b.type];
+          if (key && (b.type === 'upCommandall' || (!b.ckSelfIndv?.length && !b.tvals?.length))) buffs[key] = (buffs[key] ?? 0) + sv.Value;
+        }
+      }
+      return { ...(np ? { np } : {}), ...(power.length ? { power } : {}), buffs };
+    });
+    const atk = c.atkGrowth?.slice(0, c.lvMax) ?? [c.atkBase ?? 0];
+    if (!atk.some((v) => v > 0) && !effects.some((e) => e.np || e.power?.length || Object.keys(e.buffs).length)) return [];
+    return [{ no: c.collectionNo, name: nameOf(c), rarity: c.rarity, cost: c.cost,
+      ...(c.flag === 'svtEquipEventReward' || c.flags?.includes('svtEquipEventReward') ? { reward: true } : {}),
+      face: c.extraAssets?.faces?.equip?.[c.id] || '', atk, unmlbMaxLevel: c.ascensionAdd?.lvMax?.ascension?.[3], events, effects }];
+  }).sort((a, b) => b.no - a.no);
+}
+
 export function transform(raw, now) {
   const base = makeCompact(raw.triggerSkills);
   const { ids, compactFn } = base;
@@ -1125,5 +1180,6 @@ export function transform(raw, now) {
     boards.push({ id: bd.id, name: ko('board', bd.id, bd.name), cls: bd.classes.map((c) => c.className), sq });
   }
 
-  return { servants, ces, wars, mcs, boards, names, rel };
+  const eventCes = eventCEPresets(raw.files[F.ce], (c) => ko('ce', c.id, c.name));
+  return { servants, ces, eventCes, wars, mcs, boards, names, rel };
 }

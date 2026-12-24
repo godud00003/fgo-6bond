@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { importLogin, rosterAtk, rosterGrand, rosterReload, rosterStartNp, type RosterEntry } from '../src/engine/importLogin.ts';
-import { findCores, finishSearch, type Settings } from '../src/engine/search.ts';
+import { EVENT_CE_NO, autoEventCE, findCores, finishSearch, search, type Settings } from '../src/engine/search.ts';
 import { simulate } from '../src/engine/sim.ts';
-import type { ActorCfg, Fn, QuestData, Rel, Servant } from '../src/engine/types.ts';
+import type { ActorCfg, EventCEPreset, Fn, QuestData, Rel, Servant } from '../src/engine/types.ts';
 
 const servants: Servant[] = JSON.parse(fs.readFileSync(new URL('../public/data/servants.json', import.meta.url), 'utf8'));
 const artoria = servants.find((s) => s.no === 2)!;
@@ -61,4 +61,41 @@ for (const [append3Lv, clears] of [[0, false], [10, true]] as const) {
   const parts = [0, 1].map((index) => findCores(pool, [dealer], [], quest, rel, settings, undefined, { index, count: 2 }));
   assert.equal(finishSearch(parts, pool, [dealer], [], quest, settings, rel).results.length > 0, clears);
 }
+const eventParty = search([{ svt: dealer, npLv: 1, skillLv: 10, atk: 10000, weight: 1 }], [dealer], [], quest, rel, {
+  ...settings, plainCe: { r3: 0, r4: 1, r5: 0 },
+  eventCe: { name: '이벤트 예장', np: 0, power: 0, atk: 1000, buffs: { buster: 100, arts: 500, npDamage: 200 },
+    count: 1, rarity: 4, cost: 9, mlb: false },
+}).results[0];
+assert.ok(eventParty?.eventCe);
+assert.equal(eventParty.cost, dealer.cost + 9);
+assert.equal(eventParty.ces.length, 1);
+assert.equal(eventParty.ces[0].ce.no, EVENT_CE_NO);
+assert.equal(eventParty.ces[0].mlb, false);
+assert.equal(eventParty.sim.log[0].nps[0].hits[0].dmg, Math.floor(16560 * 1.1 * 1.1 * 1.2));
+const presets: EventCEPreset[] = JSON.parse(fs.readFileSync(new URL('../public/data/jp/eventCes.json', import.meta.url), 'utf8'));
+const christmas = { ...quest, eventId: 80646, waves: [[{ ...rider, bars: [10000] }]] };
+const christmasCes = presets.filter((ce) => ce.events.includes(christmas.eventId));
+assert.ok(christmasCes.some((ce) => ce.rarity === 5 && !ce.reward));
+assert.equal(autoEventCE(christmasCes.filter((ce) => !ce.reward), christmas), null);
+assert.equal(autoEventCE(christmasCes, quest), null);
+const automatic = autoEventCE(christmasCes, christmas);
+assert.equal(automatic?.name, '白雪と共に');
+assert.equal(automatic?.np, 5000);
+assert.equal(automatic?.buffs?.buster, 100);
+const autoParty = search([{ svt: dealer, npLv: 1, skillLv: 10, atk: 10000, weight: 1 }], [dealer], [], christmas, rel, {
+  ...settings, plainCe: { r3: 0, r4: 0, r5: 1 }, eventCe: automatic,
+}).results[0];
+assert.equal(autoParty.eventCe?.name, '白雪と共に');
+assert.equal(autoParty.cost, dealer.cost + 12);
+assert.equal(autoParty.sim.log[0].nps[0].hits[0].dmg, Math.floor(16560 * 1.025 * 1.1));
+const unleveled = autoEventCE(christmasCes, christmas, { 2728: { level: 20, mlb: false } });
+assert.deepEqual([unleveled?.level, unleveled?.maxLevel, unleveled?.atk, unleveled?.np, unleveled?.buffs?.buster],
+  [20, 80, 393, 3000, 80]);
+assert.equal(autoEventCE(christmasCes, christmas, { 2728: { level: 100, mlb: false } })?.level, 80);
+assert.equal(autoEventCE(christmasCes, christmas, { 2728: { level: 100, mlb: true } })?.atk, 1000);
+const unmlbParty = search([{ svt: dealer, npLv: 1, skillLv: 10, atk: 10000, weight: 1 }], [dealer], [], christmas, rel, {
+  ...settings, startNp: 7000, plainCe: { r3: 0, r4: 0, r5: 1 }, eventCe: unleveled,
+}).results[0];
+assert.equal(unmlbParty.ces[0].mlb, false);
+assert.equal(unmlbParty.sim.log[0].nps[0].hits[0].dmg, Math.floor(16560 * 1.0393 * 1.08));
 console.log('Roster import, ATK and append skill damage checks passed.');

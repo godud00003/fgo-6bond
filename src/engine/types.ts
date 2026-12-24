@@ -163,6 +163,30 @@ export interface BondCE {
   /** 최대 레벨일 때의 ATK */
   atk: number;
 }
+/** 항상 적용되는 예장 버프(천분율). */
+export interface CEBuffs {
+  buster?: number; arts?: number; quick?: number; extra?: number;
+  attack?: number; npDamage?: number; critical?: number; npGain?: number;
+  /** 매 턴 충전(10000 = 100%). */
+  turnNp?: number;
+  special?: { traits: number[]; value: number; active: boolean }[];
+}
+interface EventCEEffects {
+  np?: number; buffs: CEBuffs;
+  power?: { event: number; traits: number[]; value: number }[];
+}
+export interface EventCEPreset {
+  no: number; name: string; rarity: 3 | 4 | 5; cost: number; face: string;
+  /** Atlas가 이벤트 보상으로 분류한 예장. */
+  reward?: true;
+  /** Lv1부터 최대 레벨까지의 ATK. */
+  atk: number[];
+  /** 최대해방 전 마지막 단계의 레벨 상한. */
+  unmlbMaxLevel?: number;
+  events: number[];
+  effects: [EventCEEffects, EventCEEffects];
+}
+export interface EventCEBuild { level: number; mlb: boolean }
 export interface QuestRef {
   id: number; type: 'main' | 'free' | 'rankup' | 'interlude'; name: string; spot: string; chapter: number; sub: number;
   subStr: string; phases: number[]; noBattle: number[]; ap: number; lv: string;
@@ -198,6 +222,7 @@ export interface ActorCfg {
   npc?: boolean;
   /** 이벤트 예장을 꼈다: 시작 NP는 startNp에 이미 더해져 있고, power는 전투 내내 걸리는 공격 위력 UP(천분율) */
   ev?: boolean; power?: number;
+  ceBuffs?: CEBuffs;
   /** 어펜드 스킬 5(스킬 재장전)의 남은 횟수: 스킬을 처음 쓸 때 쿨타임이 1 줄어든다(스킬마다 1회) */
   reload?: number;
   append3Lv?: number;

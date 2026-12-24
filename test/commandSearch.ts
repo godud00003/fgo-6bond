@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { boardScore } from '../src/engine/importLogin.ts';
 import { findCores, search, type Settings } from '../src/engine/search.ts';
 import { simulateBest, simulateCommands } from '../src/engine/sim.ts';
-import type { ActorCfg, ClassBoard, EnemyDef, Fn, MysticCode, QuestData, Rel, Servant } from '../src/engine/types.ts';
+import type { ActorCfg, ClassBoard, EnemyDef, EventCEPreset, Fn, MysticCode, QuestData, Rel, Servant } from '../src/engine/types.ts';
 
 const read = <T>(file: string): T => JSON.parse(fs.readFileSync(new URL('../public/data/jp/' + file, import.meta.url), 'utf8'));
 const servants = read<Servant[]>('servants.json');
@@ -84,6 +84,22 @@ const neutral: Rel = { classRelation: {}, classAttack: {}, attribute: {} };
 const rig = himiyo.skills[0].fn.filter((f) => f.t === 'cardReset' || f.b?.some((b) => b.t === 'donotSelectCommandcard'));
 const ally: Servant = { ...himiyo, no: 314, id: 50001, name: 'Ally', np: null, skills: [], passive: [] };
 const gain = (Value: number): Fn => ({ t: 'gainStar', tg: 'self', sv: { Rate: 1000, Value } });
+const snow = read<EventCEPreset[]>('eventCes.json').find((ce) => ce.no === 2728)!;
+assert.deepEqual([snow.atk.at(-1), snow.effects[0].np, snow.effects[1].np, snow.effects[1].buffs.buster], [1000, 3000, 5000, 100]);
+assert.deepEqual(snow.effects[1].buffs.special, [{ traits: [3011], value: 200, active: true }]);
+const critDealer: Servant = {
+  ...himiyo, np: null, passive: [], commands: { ...himiyo.commands!, deck: ['buster', 'buster', 'buster', 'buster', 'buster'] },
+  skills: [{ name: 'Draw', cd: [5], fn: [...rig, gain(50)] }],
+};
+const critCfg: ActorCfg = { svt: critDealer, npLv: 1, skillLv: 10, atk: 20000, startNp: 0, role: 'dealer' };
+const firstCrit = (ceBuffs?: ActorCfg['ceBuffs']) => {
+  const clear = simulateCommands([{ ...critCfg, ceBuffs }, { ...critCfg, svt: ally, role: 'support' }], target, neutral,
+    { maxTurns: 1, roll: 1 });
+  assert.ok(clear);
+  return clear.log[0].commands![0].hits[0].dmg;
+};
+assert.ok(firstCrit(snow.effects[1].buffs) > firstCrit());
+assert.equal(firstCrit({ npDamage: 200 }), firstCrit());
 const weight = (Value: number): Fn => ({
   t: 'addStateShort', tg: 'self', sv: { Rate: 1000, Value, Turn: 1, Count: -1 }, b: [{ t: 'upStarweight', cs: [4002] }],
 });

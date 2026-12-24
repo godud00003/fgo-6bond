@@ -2,7 +2,7 @@
 // 결과를 이 브라우저(IndexedDB)에 저장한다. 변환 로직은 빌드 스크립트와 같은 것을 쓴다.
 // 한국 서버와 일본 서버의 데이터는 따로 받고 따로 저장한다.
 import { API, sourcesOf, transform, triggerSkillIds, upcomingEvents, type KoNames } from '../scripts/transform.mjs';
-import type { BondCE, ClassBoard, MysticCode, Rel, Servant, War } from './engine/types.ts';
+import type { BondCE, ClassBoard, EventCEPreset, MysticCode, Rel, Servant, War } from './engine/types.ts';
 
 /** 게임 서버: 한국(KR) 또는 일본(JP) */
 export type Region = 'KR' | 'JP';
@@ -10,9 +10,9 @@ export const REGION_KO: Record<Region, string> = { KR: '한국', JP: '일본' };
 /** ver: 그 서버 데이터의 Atlas 버전 */
 export interface Meta { ver: { hash: string; timestamp: number }; builtAt: number; /** 브라우저에 저장한 데이터의 형식 번호 */ fmt?: number }
 /** 저장 데이터 형식. 변환 결과에 담는 내용이 늘면 올린다(예전 형식으로 저장된 데이터는 쓰지 않는다). 2: 오픈 전 이벤트, 3: 서버별 저장, 5: 메인 인터루드 */
-export const DATA_FMT = 22;
+export const DATA_FMT = 25;
 export interface Dataset {
-  servants: Servant[]; ces: BondCE[]; wars: War[]; names: Record<string, string>; rel: Rel; mcs: MysticCode[]; boards: ClassBoard[]; meta: Meta;
+  servants: Servant[]; ces: BondCE[]; eventCes: EventCEPreset[]; wars: War[]; names: Record<string, string>; rel: Rel; mcs: MysticCode[]; boards: ClassBoard[]; meta: Meta;
   /** 일본 서버 데이터에만 있다: 한국 서버에 이미 있는 것의 한국어 이름표(브라우저에서 데이터를 새로 받을 때 다시 쓴다) */
   ko?: KoNames;
 }

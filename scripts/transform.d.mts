@@ -16,7 +16,8 @@ export function makeCompact(triggerSkills?: Record<number, unknown>): {
   compactSkill(k: unknown, levels: number): unknown;
   compactNp(n: unknown): unknown;
 };
+export function eventCEPresets(equips: unknown[]): import('../src/engine/types.ts').EventCEPreset[];
 export function transform(
   raw: { region?: 'KR' | 'JP'; ko?: KoNames; files: Record<string, unknown>; triggerSkills: Record<number, unknown>; upcoming?: { event: unknown; wars: unknown[] }[] },
   now: number,
-): { servants: unknown[]; ces: unknown[]; wars: unknown[]; mcs: unknown[]; boards: unknown[]; names: Record<string, string>; rel: unknown };
+): { servants: unknown[]; ces: unknown[]; eventCes: unknown[]; wars: unknown[]; mcs: unknown[]; boards: unknown[]; names: Record<string, string>; rel: unknown };

@@ -35,7 +35,7 @@ const read = (dir, names) => {
   for (const f of names) data[f] = JSON.parse(fs.readFileSync(path.join(root, 'public', 'data', dir, `${f}.json`), 'utf8'));
   return data;
 };
-const NAMES = ['servants', 'ces', 'wars', 'names', 'rel', 'mcs', 'boards', 'meta'];
+const NAMES = ['servants', 'ces', 'eventCes', 'wars', 'names', 'rel', 'mcs', 'boards', 'meta'];
 const data = read('', NAMES), dataJp = read('jp', [...NAMES, 'ko']);
 
 const html = `<!doctype html>

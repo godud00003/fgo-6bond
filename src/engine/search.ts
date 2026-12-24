@@ -1,6 +1,6 @@
 // 클리어 가능한 전열 조합을 찾고, 그 위에서 인연 포인트 총합이 최대가 되는 파티·예장을 고른다.
 import { canSupportCommands, COMMAND_SPELL_NAME, hasCommandControl, simulateBest, trimSkills } from './sim.ts';
-import type { ActorCfg, BondCE, ClassScore, EnemyDef, MysticCode, QuestData, Rel, Servant, SimResult } from './types.ts';
+import type { ActorCfg, BondCE, CEBuffs, ClassScore, EnemyDef, EventCEBuild, EventCEPreset, MysticCode, QuestData, Rel, Servant, SimResult } from './types.ts';
 
 export interface PoolEntry {
   svt: Servant; npLv: number; skillLv: number; atk: number; weight: number; bond15?: boolean;
@@ -73,14 +73,15 @@ export interface Settings {
    */
   focus?: number[];
   /**
-   * 이벤트 예장(인연 효과 없음): 내 딜러가 끼는 시작 NP + 공격 위력 UP(이벤트 특공) 예장.
+   * 이벤트 예장(인연 효과 없음): 내 딜러가 장착하는 전투용 예장.
    * np: 시작 NP(10000 = 100%), power: 공격 위력 UP(천분율), count: 가진 장수(주 딜러부터 끼운다), cost: 코스트.
    * 이 예장 없이 클리어되는 편성은 끼우지 않고, 안 되는 편성만 끼운 조건으로 다시 계산한다(인연 예장 칸과 코스트를 차지하므로).
    */
-  eventCe?: { np: number; power: number; count: number; cost: number } | null;
+  eventCe?: { np: number; power: number; count: number; cost: number; atk?: number; buffs?: CEBuffs;
+    name?: string; rarity?: 3 | 4 | 5; face?: string; mlb?: boolean; automatic?: boolean } | null;
   /**
    * 인연 예장 대신 끼우는 이벤트 예장의 등급별 장수. 효과와 ATK는 0으로 보고 예장 칸과 코스트만 차지한다.
-   * 딜러용 이벤트 예장은 ★5 장수에 우선 포함하고, 남는 칸에는 인연 예장을 넣는다.
+   * 딜러용 이벤트 예장은 같은 등급의 장수에 우선 포함하고, 남는 칸에는 인연 예장을 넣는다.
    */
   plainCe?: { r3: number; r4: number; r5: number } | null;
   /**
@@ -113,22 +114,50 @@ const CE_COST = { 3: 5, 4: 9, 5: 12 } as const;
 function plainCes(st: Settings, dealerCopies = 0): { ce: BondCE; mlb: boolean }[] {
   const p = st.plainCe;
   if (!p) return [];
-  return ([[5, Math.max(0, p.r5 - dealerCopies)], [4, p.r4], [3, p.r3]] as const).flatMap(([rarity, n]) => Array.from({ length: n }, () => ({
-    ce: { id: 0, no: -rarity, name: `이벤트 예장 ★${rarity}`, rarity, cost: CE_COST[rarity], kind: 'pct' as const, val: [0, 0] as [number, number], cond: [], sup: null, face: '', atk: 0 },
-    mlb: true,
-  })));
+  const replaced = st.eventCe?.rarity ?? 5;
+  return ([5, 4, 3] as const).flatMap((rarity) => {
+    const auto = st.eventCe?.automatic && rarity === replaced ? st.eventCe : undefined;
+    const copies = Math.max(0, p[`r${rarity}`] - (replaced === rarity ? dealerCopies : 0));
+    const ce: BondCE = { id: 0, no: -rarity, name: auto?.name ?? `이벤트 예장 ★${rarity}`, rarity, cost: auto?.cost ?? CE_COST[rarity],
+      kind: 'pct', val: [0, 0], cond: [], sup: null, face: auto?.face ?? '', atk: auto?.atk ?? 0 };
+    return Array.from({ length: copies }, () => ({ ce, mlb: auto?.mlb ?? true }));
+  });
 }
 /** 고정 출전 NPC와 효과 없는 이벤트 예장을 빼고 남는 내 예장 칸 */
 const ceRoom = (quest: QuestData, st: Settings) => 5 - (quest.guests?.length ?? 0) - plainCes(st).length;
-const eventCeOf = (st: Settings) => (st.eventCe && (st.eventCe.np > 0 || st.eventCe.power > 0) && st.eventCe.count > 0 ? st.eventCe : null);
-/** 이벤트 예장을 인연 최적화에 넣기 위한 가짜 예장(인연 효과 0). 도감 번호 -1로 구분한다. */
+/** 고른 퀘스트의 ★5 보상 예장에 그 예장의 육성 설정을 적용한다. */
+export function autoEventCE(presets: EventCEPreset[], quest: QuestData | null, builds?: Record<number, EventCEBuild>):
+  (NonNullable<Settings['eventCe']> & EventCEBuild & { no: number; maxLevel: number }) | null {
+  const event = quest?.eventId;
+  if (!quest || event === undefined) return null;
+  const activeTraits = new Set([...quest.fieldTraits, ...(quest.questTraits ?? [])]);
+  const powerFor = (effects: EventCEPreset['effects'][number]) => (effects.power ?? []).reduce((n, b) => b.event === event &&
+    b.traits.every((t) => activeTraits.has(t)) ? n + b.value : n, 0);
+  // 보상 예장이 여러 종이면 이벤트 특공, 시작 NP가 큰 순으로 고른다.
+  const ce = presets.filter((c) => c.reward && c.rarity === 5 && c.events.includes(event))
+    .sort((a, b) => powerFor(b.effects[1]) - powerFor(a.effects[1]) || (b.effects[1].np ?? 0) - (a.effects[1].np ?? 0))[0];
+  if (!ce) return null;
+  const build = builds?.[ce.no];
+  const mlb = build?.mlb ?? true;
+  const maxLevel = Math.max(1, Math.min(ce.atk.length, mlb ? ce.atk.length : ce.unmlbMaxLevel ?? ce.atk.length));
+  const level = Math.min(maxLevel, Math.max(1, Math.trunc(build?.level ?? 1)));
+  const effects = ce.effects[mlb ? 1 : 0];
+  return { no: ce.no, name: ce.name, face: ce.face, rarity: ce.rarity, cost: ce.cost, count: 1, mlb, automatic: true,
+    level, maxLevel, atk: ce.atk[level - 1] ?? 0, np: effects.np ?? 0, power: powerFor(effects), buffs: effects.buffs };
+}
+const eventCeOf = (st: Settings) => {
+  const ev = st.eventCe;
+  return ev && ev.count > 0 && (ev.automatic || ev.np > 0 || ev.power > 0 || (ev.atk ?? 0) > 0 ||
+    Object.values(ev.buffs ?? {}).some((v) => Array.isArray(v) ? v.length > 0 : v > 0)) ? ev : null;
+};
+/** 이벤트 예장을 인연 최적화에 넣는 항목(인연 효과 0). 도감 번호 -1로 구분한다. */
 export const EVENT_CE_NO = -1;
 const eventCeStock = (ev: NonNullable<Settings['eventCe']>): CEStock => ({
   ce: {
-    id: 0, no: EVENT_CE_NO, name: `이벤트 예장 (NP ${ev.np / 100}% · 특공 ${ev.power / 10}%)`, rarity: 5, cost: ev.cost,
-    kind: 'pct', val: [0, 0], cond: [], sup: null, face: '', atk: 0,
+    id: 0, no: EVENT_CE_NO, name: ev.name ?? '직접 입력 이벤트 예장', rarity: ev.rarity ?? 5, cost: ev.cost,
+    kind: 'pct', val: [0, 0], cond: [], sup: null, face: ev.face ?? '', atk: ev.atk ?? 0,
   },
-  count: ev.count, mlb: true, atk: 0,
+  count: ev.count, mlb: ev.mlb ?? true, atk: ev.atk ?? 0,
 });
 export interface Member {
   svt: Servant; friend: boolean; role: 'dealer' | 'support' | 'filler'; bond: number; counted: boolean;
@@ -156,7 +185,7 @@ export interface PartyResult {
   /** 이 예장을 표시된 딜러에게 끼워야 클리어된다(예장 ATK가 필요한 편성) */
   atkCe?: { ce: BondCE; atk: number; dealer: string };
   /** 이벤트 예장을 표시된 딜러들에게 끼워야 클리어된다 */
-  eventCe?: { name: string; dealers: string[] };
+  eventCe?: { name: string; dealers: string[]; cost: number; atk: number; np: number; power: number; buffs?: CEBuffs };
   /** 이 마술예장을 써야 클리어된다(없으면 예장과 무관) */
   mc?: { id: number; name: string; face?: string };
   /** 령주 1획을 써야 클리어된다 */
@@ -262,9 +291,9 @@ function questRules(pool: PoolEntry[], all: Servant[], quest: QuestData, st: Set
     // "게스트로만 출전 가능"한 서번트는 프렌드로도 빌릴 수 없다
     if (ban?.length) st = { ...st, friendBan: [...new Set([...(st.friendBan ?? []), ...all.filter((s) => ban.includes(s.id)).map((s) => s.no)])] };
   }
-  // 딜러용 이벤트 예장은 지정한 ★5 예장 칸과 남는 예장 칸에 낄 수 있다
+  // 딜러용 이벤트 예장은 같은 등급의 이벤트 예장 칸과 남는 예장 칸에 낄 수 있다
   if (st.eventCe) {
-    const slots = ceRoom(quest, st) + (st.plainCe?.r5 ?? 0);
+    const slots = ceRoom(quest, st) + (st.plainCe?.[`r${st.eventCe.rarity ?? 5}`] ?? 0);
     st = { ...st, eventCe: { ...st.eventCe, count: Math.max(0, Math.min(st.eventCe.count, slots)) } };
   }
   return { pool, all, st };
@@ -473,27 +502,31 @@ export function findCores(
     /** 프렌드 자리를 f0로 놓고 계산한다. 클리어되면 조건(마술예장·예장 ATK)을 가장 덜어 낸 결과를 돌려준다. */
     const attemptBase = (f0: number): { sim: SimResult; mc: MysticCode | null; atk: boolean; lu: ActorCfg[] } | null => {
       const mk = (on: boolean): ActorCfg[] => {
-        // 이벤트 예장을 끼는 자리: 주 딜러 먼저, 그다음 내 딜러를 자리 순으로, 가진 장수만큼
+        // 주 딜러부터 장착한다. 자동 설정에서 남는 장수는 전투에 참여하는 내 서포터에게도 장착한다.
         const evAt = new Set<number>();
         if (on && ev) {
-          const order = slots.map((_, i) => i).filter((i) => i !== f0 && slots[i].role === 'dealer' && !byNo.get(slots[i].no)?.guest)
-            .sort((a, b) => Number(!!slots[b].boost) - Number(!!slots[a].boost));
+          const order = slots.map((_, i) => i).filter((i) => i !== f0 && (ev.automatic || slots[i].role === 'dealer') && !byNo.get(slots[i].no)?.guest)
+            .sort((a, b) => Number(!!slots[b].boost) - Number(!!slots[a].boost) ||
+              Number(slots[b].role === 'dealer') - Number(slots[a].role === 'dealer'));
           for (const i of order.slice(0, ev.count)) evAt.add(i);
         }
         return slots.map((s, i) => {
           const c = i === f0 ? friendCfg(allByNo.get(s.no)!, s.role) : cfg(byNo.get(s.no)!, s.role, on && s.boost ? plusAtk : 0);
           return {
-            ...c, ...(evAt.has(i) ? { startNp: c.startNp + ev!.np, power: (c.power ?? 0) + ev!.power, ev: true } : {}),
+            ...c, ...(ev && evAt.has(i) ? { atk: c.atk + (ev.atk ?? 0), startNp: c.startNp + ev.np,
+              power: (c.power ?? 0) + ev.power, ceBuffs: ev.buffs, ev: true } : {}),
             bench: s.bench, swapOut: s.swapOut, main: s.boost,
           };
         });
       };
-      const lu0 = mk(false);
-      const lu1 = boostOn ? mk(true) : lu0;
+      const lu0 = mk(!!ev?.automatic);
+      const hasAutoCe = lu0.some((a) => a.ev);
+      const tryBoost = boostOn && !ev?.automatic;
+      const lu1 = tryBoost ? mk(true) : lu0;
       // 대부분의 편성은 실패한다. 그래서 가장 유리한 조건(예장 ATK + 후보 예장의 스킬을 전부 가진 가상의 예장)부터
       // 계산해, 그걸로도 안 되면 한 번에 포기한다.
       let topMc = mcs.length > 2 ? superMc : mcs[mcs.length - 1];
-      let top = mcs.length > 1 || boostOn ? run(lu1, topMc) : null;
+      let top = mcs.length > 1 || tryBoost ? run(lu1, topMc) : null;
       // 가상 예장은 버프 선택·소비 시점이 달라 실제 예장으로만 성립하는 진행을 놓칠 수 있다.
       if (top && !top.cleared && topMc === superMc && mixedMc && mcs.includes(mixedMc)
         && slots.some((s) => controllers.has(s.no)) && !expired()) {
@@ -504,11 +537,11 @@ export function findCores(
       const test = (mc: MysticCode | null, lineup: ActorCfg[]) => top && mc === topMc && lineup === lu1 ? top : expired() ? null : run(lineup, mc);
       // 되는 편성이면 가장 가벼운 조건부터 찾는다: 첫 예장(보통 없음)·예장 ATK 없음
       const first = test(mcs[0], lu0);
-      if (first?.cleared) return { sim: first, mc: mcs[0], atk: false, lu: lu0 };
-      if (mcs.length === 1 && !boostOn) { if (first) noteFail(lu0.map((x) => x.svt.name), first); return null; }
+      if (first?.cleared) return { sim: first, mc: mcs[0], atk: hasAutoCe, lu: lu0 };
+      if (mcs.length === 1 && !tryBoost) { if (first) noteFail(lu0.map((x) => x.svt.name), first); return null; }
       // 되는 것을 확인했으니 실제 조건을 찾는다: 마술예장만 → 예장 ATK만 → 둘 다
-      for (const m of mcs.slice(1)) { const r = test(m, lu0); if (r?.cleared) return { sim: r, mc: m, atk: false, lu: lu0 }; }
-      if (boostOn) {
+      for (const m of mcs.slice(1)) { const r = test(m, lu0); if (r?.cleared) return { sim: r, mc: m, atk: hasAutoCe, lu: lu0 }; }
+      if (tryBoost) {
         const r0 = test(mcs[0], lu1);
         if (r0?.cleared) return { sim: r0, mc: mcs[0], atk: true, lu: lu1 };
         for (const m of mcs.slice(1)) { const r = test(m, lu1); if (r?.cleared) return { sim: r, mc: m, atk: true, lu: lu1 }; }
@@ -866,7 +899,7 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
   const npc = quest.npc;
   const base = quest.bond;
   const isEv = forced?.ce.no === EVENT_CE_NO;
-  // 딜러용으로 장착한 만큼 일반 ★5 예장을 빼서 슬롯과 코스트가 중복되지 않게 한다.
+  // 딜러용으로 장착한 만큼 같은 등급의 일반 이벤트 예장을 빼서 슬롯과 코스트가 중복되지 않게 한다.
   const plain = plainCes(st, isEv ? nForced : 0);
   const cap = st.costCap - plain.reduce((n, c) => n + c.ce.cost, 0) - (forced ? forced.ce.cost * nForced : 0);
   if (cap < 0) return [];
@@ -1127,7 +1160,9 @@ function optimizeBond(cores: Core[], pool: PoolEntry[], stock: CEStock[], quest:
       total: own.reduce((s, m) => s + (m.counted ? m.bond : 0), 0),
       focus: focusNos.size ? own.reduce((s, m) => s + (m.focus && m.counted ? m.bond : 0), 0) : undefined,
       cost: own.reduce((s, m) => s + m.svt.cost, 0) + allCes.reduce((s, c) => s + c.ce.cost, 0),
-      eventCe: isEv ? { name: forced!.ce.name, dealers: evNos.map((no) => b.core.own.find((p) => p.svt.no === no)?.svt.name ?? `#${no}`) } : undefined,
+      eventCe: isEv && st.eventCe ? { name: forced!.ce.name, cost: forced!.ce.cost, atk: forced!.ce.atk,
+        np: st.eventCe.np, power: st.eventCe.power, buffs: st.eventCe.buffs,
+        dealers: evNos.map((no) => b.core.own.find((p) => p.svt.no === no)?.svt.name ?? `#${no}`) } : undefined,
       atkCe: forced && !isEv ? { ce: forced.ce, atk: forced.atk ?? forced.ce.atk, dealer: atkOwner?.svt.name ?? '' } : undefined,
       mc: b.core.mc ? { id: b.core.mc.id, name: b.core.mc.name, face: b.core.mc.face } : undefined,
       cs: b.core.cs || undefined,

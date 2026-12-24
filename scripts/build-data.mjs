@@ -61,7 +61,7 @@ function writeAll(region, outDir, out, extra) {
     fs.writeFileSync(path.join(outDir, f), s);
     console.log(`[${region}]`, f, (s.length / 1024).toFixed(0) + ' KB');
   };
-  for (const k of ['servants', 'ces', 'wars', 'mcs', 'boards', 'names', 'rel']) write(`${k}.json`, out[k]);
+  for (const k of ['servants', 'ces', 'eventCes', 'wars', 'mcs', 'boards', 'names', 'rel']) write(`${k}.json`, out[k]);
   for (const [f, v] of Object.entries(extra)) write(f, v);
   write('meta.json', meta);
   console.log(`[${region}]`, 'servants', out.servants.length, 'bond CEs', out.ces.length, 'wars', out.wars.length);
