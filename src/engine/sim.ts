@@ -634,9 +634,9 @@ function buffVal(b: Buff, att: Actor, e: Enemy): number {
 }
 /** 클래스 변경으로 확실히 바뀌는 일반 클래스. 그 밖(비스트 등)은 변경이 무효일 수 있다. */
 const PLAIN_CLASS = new Set(['saber', 'archer', 'lancer', 'rider', 'caster', 'assassin', 'berserker', 'shielder', 'ruler', 'alterEgo', 'avenger', 'moonCancer', 'foreigner', 'pretender']);
-interface Mods { card: number; atk: number; power: number; np: number; crit: number; gain: number; add: number; /** 적의 특수 내성(대미지에 따로 곱해진다) */ sdef: number }
+interface Mods { card: number; cardAtk: number; atk: number; power: number; np: number; crit: number; gain: number; add: number; /** 적의 특수 내성(대미지에 따로 곱해진다) */ sdef: number }
 function mods(att: Actor, e: Enemy, card: string, pierceDef = false, np = true): Mods {
-  const m: Mods = { card: 0, atk: 0, power: 0, np: 0, crit: 0, gain: 0, add: 0, sdef: 0 };
+  const m: Mods = { card: 0, cardAtk: 0, atk: 0, power: 0, np: 0, crit: 0, gain: 0, add: 0, sdef: 0 };
   const rates = att.buffs.filter((b) => b.t === 'buffRate');
   const aT = actorTraits(att), eT = enemyTraits(e);
   const ignoreDef = pierceDef || att.buffs.some((b) => b.t === 'pierceDefence');
@@ -651,6 +651,8 @@ function mods(att: Actor, e: Enemy, card: string, pierceDef = false, np = true):
     const v = buffVal(b, att, e) / 1000;
     switch (b.t) {
       case 'upDamageIndividuality': m.power += v; break;
+      // 클래스 스코어의 카드 위력은 대미지에만 적용한다. NP와 스타 획득은 카드 성능만 반영한다.
+      case 'upCommandatk': m.cardAtk += v; break;
       case 'upCommandall': m.card += v; break;
       case 'downCommandall': m.card -= v; break;
       case 'upAtk': m.atk += v; break;
@@ -877,7 +879,7 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
       // 무적 상태의 적에게는 대미지가 들어가지 않는다(오베론 보구에 맞은 적은 그 턴 동안 무적)
       const blocked = e.brokenThisTurn || (!pierce && e.buffs.some((b) => b.t === 'invincible' || (b.t === 'avoidance' && !sureHit)));
       const dmg = blocked ? 0 : Math.max(0, Math.floor(
-        a.cfg.atk * (value / 1000) * CARD_DMG[np.card] * Math.max(0, 1 + m.card) * classAtk * affinity * attr * 0.23 *
+        a.cfg.atk * (value / 1000) * CARD_DMG[np.card] * Math.max(0, 1 + m.card + m.cardAtk) * classAtk * affinity * attr * 0.23 *
         Math.max(0, 1 + m.atk) * Math.max(0.001, 1 + m.power + m.np) * Math.max(0, 1 - m.sdef) * superEffective(fn, sv, e, a) * s.roll,
       ) + m.add);
       // NP 회수: 히트별 계산, 적을 쓰러뜨린 히트부터 오버킬 1.5배
@@ -1710,7 +1712,7 @@ function initState(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra 
   for (const a of [...s.actors, ...s.bench]) {
     const sc = (a.cfg.npc ? undefined : a.cfg.friend ? opt.friendScore : opt.score)?.[a.cfg.svt.cls];
     if (!sc) continue;
-    SCORE_CARD.forEach((card, i) => { if (sc[i]) a.buffs.push({ t: 'upCommandall', val: sc[i], turn: -1, count: -1, d: { t: 'upCommandall', cs: [card] } }); });
+    SCORE_CARD.forEach((card, i) => { if (sc[i]) a.buffs.push({ t: 'upCommandatk', val: sc[i], turn: -1, count: -1, d: { t: 'upCommandatk', cs: [card] } }); });
     if (sc[3]) a.buffs.push({ t: 'upNpdamage', val: sc[3], turn: -1, count: -1, d: { t: 'upNpdamage' } });
     if (s.commandSearch) {
       const scoreBuff = (t: string, val: number | undefined, card?: number) => {
@@ -1958,7 +1960,7 @@ function fireCard(s: State, a: Actor, e: Enemy, card: FaceCard, pos: number, cri
     const [classAtk, affinity, attr] = attackMatchup(s, a, enemy);
     const blocked = enemy.brokenThisTurn || enemy.buffs.some((b) => (b.t === 'invincible' && !pierce) || (b.t === 'avoidance' && !sureHit));
     const dmg = blocked ? 0 : Math.max(0, Math.floor(
-      a.cfg.atk * (FACE_DAMAGE[card][pos] * Math.max(0, 1 + m.card) + (firstBuster ? 0.5 : 0)) *
+      a.cfg.atk * (FACE_DAMAGE[card][pos] * Math.max(0, 1 + m.card + m.cardAtk) + (firstBuster ? 0.5 : 0)) *
       classAtk * affinity * attr * 0.23 * Math.max(0, 1 + m.atk) * (crit ? 2 : 1) * extra *
       Math.max(0.001, 1 + m.power + (crit ? m.crit : 0)) * Math.max(0, 1 - m.sdef) * s.roll * (spread ? 0.5 : 1) +
       m.add + (bChain && card !== 'extra' ? a.cfg.atk * 0.2 : 0)));
@@ -2577,8 +2579,6 @@ function npSupplyBy(front: ActorCfg[], q: { td3: number; td1: number }, T: numbe
     const np = c.svt.np!;
     // 보구 한 번의 NP 회수 상한: 걸릴 수 있는 버프가 모두 걸리고 모든 히트가 오버킬
     let card = (c.ceBuffs?.[np.card] ?? 0) / 1000, gain = (c.ceBuffs?.npGain ?? 0) / 1000;
-    const sc = (c.npc ? undefined : c.friend ? extra.friendScore : extra.score)?.[c.svt.cls];
-    if (sc) card += (sc[SCORE_CARD.indexOf(CARD_TRAIT[np.card])] ?? 0) / 1000;
     for (const b of cardBuffs) {
       if (b.self && b.self !== c) continue;
       const ids = b.cs?.filter(isCardTrait) ?? [];
