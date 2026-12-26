@@ -225,7 +225,7 @@ export interface ActorCfg {
   ceBuffs?: CEBuffs;
   /** 어펜드 스킬 5(스킬 재장전)의 남은 횟수: 스킬을 처음 쓸 때 쿨타임이 1 줄어든다(스킬마다 1회) */
   reload?: number;
-  append3Lv?: number;
+  append1Lv?: number; append3Lv?: number; append4Lv?: number;
   /** 후열에서 시작한다. 전열이 퇴장하거나 오더 체인지를 쓰면 들어온다. */
   bench?: boolean;
   /** 오더 체인지로 내보낼 서번트. 스킬을 다 쓴 뒤 후열 선두와 바꾼다. */
@@ -307,6 +307,7 @@ export interface TurnLog {
   skills: { who: string; skill: string; target?: string }[];
   nps: { who: string; np: string; hits: { enemy: string; dmg: number; hp: number; kill: boolean }[]; refund: number }[];
   commands?: { who: string; card: Card | 'extra'; crit: boolean; hits: TurnLog['nps'][number]['hits'] }[];
+  plan?: { cards: { actor: number; color: Card; np: boolean; crit?: boolean }[]; target: number };
   attackOrder?: { kind: 'np' | 'card'; index: number }[];
   stars?: number;
   target?: string;
@@ -317,7 +318,12 @@ export interface TurnLog {
 }
 /** 스킬 사용 [s, 사용자, 스킬 번호, 대상] / 보구 [n, 사용자, 연계 순서] / 오더 체인지 교체 [x] */
 export type Op = ['s', number, number, number] | ['n', number, number] | ['x'];
+export interface AppendTrial {
+  id: number; level: number; value: number;
+}
 export interface SimResult {
+  appendAdvice?: { name: string; id: number; from: number; to: number; reason: string }[];
+  appendUnverified?: boolean;
   cleared: boolean; turns: number; killed: number; total: number; log: TurnLog[];
   /** 깎아 낸 HP 게이지 수 / 전체 게이지 수(브레이크 포함) */
   broken: number; bars: number;

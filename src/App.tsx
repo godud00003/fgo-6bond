@@ -22,12 +22,11 @@ interface Prefs {
   evAuto?: boolean;
   poolMode: 'all' | 'owned'; maxTurns: number; costCap: number; roll: number; append2: boolean; append5: boolean; fAppend2: boolean; fAppend5: boolean; fou: number;
   friendCe: string; np5: number; np4: number; np3: number; teapot: number; mc: number; cardNp: number; /** 적에게 거는 약화가 전부 걸리는 것으로 계산한다(끄면 전부 실패) */ debuff?: boolean; allowDup: boolean; must: number[]; oc: boolean; cs: boolean; npPlan: boolean; autoUpdate: boolean;
-  /** 내 서번트를 스킬 레벨 10 / 어펜드 2·5 개방으로 가정하고 계산한다(육성하면 되는 편성 찾기) */
   /** 프렌드로 빌리는 서번트의 보구 레벨(1~5) */
   fNp?: number;
   /** 프렌드로 빌리는 서번트의 레벨(90·100·110·120). 90은 기본 최대 레벨 */
   fLv?: number;
-  maxSkill?: boolean; maxAppend?: boolean;
+  maxSkill?: boolean; maxAppend?: boolean; trainAppends?: number[];
   /** 내 서번트 중 Lv90 미만을 Lv90까지 올린 것으로 가정하고 계산한다 */
   maxLevel?: boolean;
   /** 인연 우선 서번트(도감 번호): 이 서번트가 받는 인연이 가장 큰 구성을 먼저 찾는다 */
@@ -196,6 +195,9 @@ function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Regio
 
 // ------------------------------------------------------------------ 파티 추천
 
+const appendLabels = ['Extra 성능 +50%', '시작 NP +20%', '클래스별 적성', '크리티컬 위력 +30%', '스킬 재장전 3회'];
+const trainAppends = (p: Prefs) => p.trainAppends ?? (p.maxAppend ? [2, 5] : []);
+
 function buildPool(data: Data, roster: Roster, prefs: Prefs): PoolEntry[] {
   const out: PoolEntry[] = [];
   for (const svt of data.servants) {
@@ -203,6 +205,10 @@ function buildPool(data: Data, roster: Roster, prefs: Prefs): PoolEntry[] {
     if (prefs.poolMode === 'owned' && !r?.owned) continue;
     const npDefault = svt.rarity >= 5 ? prefs.np5 : svt.rarity === 4 ? prefs.np4 : prefs.np3;
     const useOwn = !!r?.owned;
+    const train = useOwn ? trainAppends(prefs) : [];
+    const np = useOwn ? rosterStartNp(r) ?? (prefs.append2 ? 2000 : 0) : 0;
+    const reload = useOwn ? rosterReload(r) ?? ((prefs.append5 ?? true) ? 3 : 0) : 0;
+    const levels = [r?.append1Lv, r?.append2Lv, r?.append3Lv, r?.append4Lv, r?.append5Lv];
     // 재림 단계에 따라 특성이 달라지는 서번트는 등록한 단계의 특성으로 판정한다
     const stage = useOwn && svt.asc ? svt.asc[r.asc ?? 4] : undefined;
     // 육성 가정: Lv90 미만인 내 서번트는 Lv90까지 올린 ATK로 본다
@@ -210,10 +216,15 @@ function buildPool(data: Data, roster: Roster, prefs: Prefs): PoolEntry[] {
     out.push({
       svt: stage ? { ...svt, traits: stage } : svt, npLv: useOwn ? r.npLv : npDefault, skillLv: useOwn && !prefs.maxSkill ? r.skillLv : 10,
       skillLvs: useOwn && !prefs.maxSkill ? r.skills : undefined,
-      // 육성 가정: 어펜드 2(시작 NP 20%)와 어펜드 5 Lv10(재장전 3회)을 연 것으로 본다
-      startNp: !useOwn ? undefined : prefs.maxAppend ? 2000 : rosterStartNp(r),
-      reload: !useOwn ? undefined : prefs.maxAppend ? 3 : rosterReload(r),
-      append3Lv: useOwn ? r.append3Lv : undefined,
+      startNp: !useOwn ? undefined : train.includes(2) ? 2000 : np,
+      reload: !useOwn ? undefined : train.includes(5) ? 3 : reload,
+      append1Lv: train.includes(1) ? 10 : useOwn ? r.append1Lv : undefined,
+      append3Lv: train.includes(3) ? 10 : useOwn ? r.append3Lv : undefined,
+      append4Lv: train.includes(4) ? 10 : useOwn ? r.append4Lv : undefined,
+      appendTrials: train.map((id) => ({
+        id, level: levels[id - 1] ?? (id === 2 && np || id === 5 && reload ? -1 : 0),
+        value: id === 2 ? np : id === 5 ? reload : levels[id - 1] ?? 0,
+      })).filter(({ id, value }) => value < (id === 2 ? 2000 : id === 5 ? 3 : 10)),
       atk: up?.atk ?? (useOwn ? rosterAtk(svt, r, prefs.fou) : svt.atk.max + prefs.fou),
       weight: useOwn && (r.bondMax || r.bond15) ? 0 : 1, bond15: useOwn && !!r.bond15,
       bondLv: useOwn ? bondLvOf(r) : 0,
@@ -660,9 +671,19 @@ function PartyTab({ region, data, ownedMcs, roster, stock, prefs, setPrefs }: {
             <span className="ohead"><span className="tag">육성 가정 (내 서번트)</span></span>
             <div className="opts">
               <label className="check" title="등록한 내 서번트의 스킬을 전부 레벨 10으로 보고 계산합니다. 지금은 안 되지만 스킬을 올리면 되는 편성을 찾을 때 켭니다. 결과에 어떤 서번트의 스킬을 올려야 하는지 표시됩니다."><input type="checkbox" checked={!!prefs.maxSkill} onChange={(e) => set('maxSkill', e.target.checked)} /> 스킬 전부 Lv10</label>
-              <label className="check" title="등록한 내 서번트가 어펜드 스킬 2(시작 NP 20%)와 어펜드 스킬 5 Lv10(쿨타임 -1)을 연 것으로 보고 계산합니다. 결과에 어떤 서번트의 어펜드를 열어야 하는지 표시됩니다."><input type="checkbox" checked={!!prefs.maxAppend} onChange={(e) => set('maxAppend', e.target.checked)} /> 어펜드 2·5 개방</label>
+              <label className="check"><input type="checkbox" checked={trainAppends(prefs).length === 5}
+                onChange={(e) => set('trainAppends', e.target.checked ? [1, 2, 3, 4, 5] : [])} /> 어펜드 전부 Lv10</label>
               <label className="check" title="등록한 내 서번트 중 레벨 90 미만인 서번트를 레벨 90까지 올린 것으로 보고 계산합니다(ATK만 달라집니다). ★4 이하는 성배가 필요합니다. 결과에 어떤 서번트의 레벨을 올려야 하는지, 성배가 몇 개 드는지 표시됩니다."><input type="checkbox" checked={!!prefs.maxLevel} onChange={(e) => set('maxLevel', e.target.checked)} /> 레벨 90</label>
             </div>
+            <div className="opts">
+              {appendLabels.map((label, i) => {
+                const id = i + 1, selected = trainAppends(prefs);
+                return <label key={id} className="check"><input type="checkbox" checked={selected.includes(id)}
+                  onChange={(e) => set('trainAppends', e.target.checked ? [...selected, id] : selected.filter((n) => n !== id))} />
+                  어펜드 {id} · {label}</label>;
+              })}
+            </div>
+            <div className="small muted">선택한 어펜드는 Lv10으로 탐색합니다. 1·4는 커맨드 탐색에서만, 3은 공격 적성이 맞는 적에게만 적용됩니다.</div>
           </div>
           <div className="optgroup">
             <span className="ohead"><span className="tag">기타</span></span>
@@ -805,7 +826,7 @@ function Face({ src, name }: { src: string; name: string }) {
 
 /** 육성 가정으로 계산했을 때, 이 편성의 딜러·서포터 중 실제 육성이 가정에 못 미치는 서번트와 올려야 할 것 */
 function raiseList(r: PartyResult, roster: Roster, prefs: Prefs): { name: string; todo: string[] }[] {
-  if (!prefs.maxSkill && !prefs.maxAppend && !prefs.maxLevel) return [];
+  if (!prefs.maxSkill && !prefs.maxLevel) return [];
   const out: { name: string; todo: string[] }[] = [];
   for (const m of [...r.front, ...r.back]) {
     if (!m.svt || m.friend || m.guest || m.role === 'filler') continue;
@@ -815,10 +836,6 @@ function raiseList(r: PartyResult, roster: Roster, prefs: Prefs): { name: string
     if (prefs.maxSkill) {
       const lv = ro.skills ?? [ro.skillLv, ro.skillLv, ro.skillLv];
       if (lv.some((x) => x < 10)) todo.push(`스킬 ${lv.join('/')} → 10/10/10`);
-    }
-    if (prefs.maxAppend) {
-      if ((rosterStartNp(ro) ?? (prefs.append2 ? 2000 : 0)) < 2000) todo.push('어펜드 2 (시작 NP 20%)');
-      if ((rosterReload(ro) ?? ((prefs.append5 ?? true) ? 3 : 0)) < 3) todo.push('어펜드 5 Lv10');
     }
     const up = prefs.maxLevel ? raiseTo90(m.svt, ro, prefs.fou) : null;
     if (up) todo.push(`레벨 ${up.level} → 90${up.grails ? ` (성배 ${up.grails}개)` : ''}`);
@@ -879,6 +896,16 @@ function Result({ r, rank, base, wait, raise, selectedNo }: { r: PartyResult; ra
         {r.cs && <span className="ce need">령주 1획 사용 (NP +100%)</span>}
         {!!r.sim.altNames?.length && <span className="ce need" title="이 운용이어야 클리어됩니다. '모습으로 시작'은 적힌 영기재림 단계의 모습으로 출격해야 한다는 뜻이고(전투 중 스킬로 제3단계 모습이 됩니다), '보구 선택'은 그 스킬을 쓸 때 적힌 종류의 보구를 골라야 한다는 뜻입니다.">{r.sim.altNames.join(' · ')}</span>}
       </div>
+      {r.sim.appendUnverified && <p className="small">어펜드 필요 레벨을 확인하지 못했습니다. 선택한 어펜드 Lv10 기준 결과입니다.</p>}
+      {!!r.sim.appendAdvice?.length && <div className="append-advice">
+        <b>어펜드 육성 추천</b>
+        {r.sim.appendAdvice.map((x, i) => <div key={i}>
+          <strong>{x.name} · 어펜드 {x.id}</strong>　{x.from < 0 ? '기존 설정' : x.from ? `Lv${x.from}` : '미개방'} → Lv{x.to}
+          <div className="small">{x.reason}</div>
+        </div>)}
+        <span className="small muted">아래 순서로 클리어를 확인한 조합입니다. 다른 육성 가정은 그대로 유지했습니다.</span>
+      </div>}
+      {r.sim.appendAdvice?.length === 0 && <p className="small">현재 설정으로 이 순서를 실행할 수 있어 추가 어펜드 육성이 필요 없습니다.</p>}
       {raise.length > 0 && (
         <div className="line">
           <span className="tag">육성 필요</span>
@@ -1031,10 +1058,14 @@ function RosterTab({ region, data, roster, setRoster, onLogin, fouDefault }: {
                       ))}
                     </div>
                     <div className="roster-controls">
+                      <label title="Extra 공격 성능">어펜드 1 <SkillLevelSelect append value={r.append1Lv ?? 0}
+                        onChange={(append1Lv) => upd(s.no, { append1Lv })} /></label>
                       <label title="마력장전 · 시작 NP">어펜드 2 <SkillLevelSelect append value={r.append2Lv}
                         fallback={r.startNp === undefined ? '조건 설정' : `기존 NP ${r.startNp / 100}%`} onChange={(append2Lv) => upd(s.no, { append2Lv })} /></label>
                       <label title={s.append3?.name}>어펜드 3 <SkillLevelSelect append value={r.append3Lv ?? 0}
                         onChange={(append3Lv) => upd(s.no, { append3Lv })} /></label>
+                      <label title="크리티컬 위력">어펜드 4 <SkillLevelSelect append value={r.append4Lv ?? 0}
+                        onChange={(append4Lv) => upd(s.no, { append4Lv })} /></label>
                       <label title="스킬 재장전">어펜드 5 <SkillLevelSelect append value={r.append5Lv}
                         fallback={r.reload === undefined ? '조건 설정' : `기존 ${r.reload}회`} onChange={(append5Lv) => upd(s.no, { append5Lv })} /></label>
                     </div>

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { importLogin, rosterAtk, rosterGrand, rosterReload, rosterStartNp, type RosterEntry } from '../src/engine/importLogin.ts';
 import { EVENT_CE_NO, autoEventCE, findCores, finishSearch, search, type Settings } from '../src/engine/search.ts';
-import { simulate } from '../src/engine/sim.ts';
+import { checkAppends, simulate } from '../src/engine/sim.ts';
 import type { ActorCfg, EventCEPreset, Fn, QuestData, Rel, Servant } from '../src/engine/types.ts';
 
 const servants: Servant[] = JSON.parse(fs.readFileSync(new URL('../public/data/servants.json', import.meta.url), 'utf8'));
@@ -20,18 +20,20 @@ assert.equal(rosterReload({ ...old, append5Lv: 10 }), 3);
 
 const login = importLogin(JSON.stringify({
   userSvt: [{ id: 1, svtId: artoria.id, lv: 100, atk: lv100 + 2500, adjustAtk: 150, skillLv1: 2, skillLv2: 6, skillLv3: 10, treasureDeviceLv1: 1 }],
-  userSvtAppendPassiveSkillLv: [{ userSvtId: 1, appendPassiveSkillNums: [104, 102, 101], appendPassiveSkillLvs: [8, 10, 7] }],
+  userSvtAppendPassiveSkillLv: [{ userSvtId: 1, appendPassiveSkillNums: [104, 102, 101, 100, 103], appendPassiveSkillLvs: [8, 10, 7, 5, 3] }],
 }), servants, []);
 const imported = login.roster[artoria.no];
+assert.deepEqual([imported.append1Lv, imported.append4Lv], [5, 3]);
 assert.deepEqual([imported.skills, imported.append2Lv, imported.append3Lv, imported.append5Lv], [[2, 6, 10], 7, 10, 8]);
 assert.equal(rosterGrand(artoria, imported), true);
 assert.equal(rosterAtk(artoria, imported, 1000), lv100 + 2500);
 assert.equal(rosterAtk(artoria, { ...imported, grand: false }, 1000), lv100 + 1500);
 
 const chaldea = importLogin(JSON.stringify({
-  users: [{ servants: { [artoria.no]: { grandSvt: true, cur: { favorite: true, ascension: 4, grail: 5, appendSkills: [0, 1, 9, 0, 6] } } } }],
+  users: [{ servants: { [artoria.no]: { grandSvt: true, cur: { favorite: true, ascension: 4, grail: 5, appendSkills: [2, 1, 9, 4, 6] } } } }],
 }), servants, []);
 const fromBackup = chaldea.roster[artoria.no];
+assert.deepEqual([fromBackup.append1Lv, fromBackup.append4Lv], [2, 4]);
 assert.equal(fromBackup.append3Lv, 9);
 assert.equal(rosterAtk(artoria, fromBackup, 1000), lv100 + 1000);
 
@@ -61,6 +63,21 @@ for (const [append3Lv, clears] of [[0, false], [10, true]] as const) {
   const parts = [0, 1].map((index) => findCores(pool, [dealer], [], quest, rel, settings, undefined, { index, count: 2 }));
   assert.equal(finishSearch(parts, pool, [dealer], [], quest, settings, rel).results.length > 0, clears);
 }
+const trained = { ...actor, weight: 1, startNp: 10500, append1Lv: 10, append3Lv: 10, append4Lv: 10, reload: 3,
+  appendTrials: [1, 2, 3, 4, 5].map((id) => ({ id, level: 0, value: 0 })) };
+const advice = search([trained], [dealer], [], quest, rel, settings).results[0].sim;
+assert.deepEqual(advice.appendAdvice?.map((x) => [x.id, x.to]), [[2, 6], [3, 1]]);
+assert.equal(advice.log[0].nps[0].hits[0].dmg, 19320);
+assert.match(advice.appendAdvice![0].reason, /1턴.*15%/);
+assert.match(advice.appendAdvice![1].reason, /Target.*16,560.*19,320/);
+const battery = { name: '충전', cd: [2], fn: [{ t: 'gainNp', tg: 'self', sv: { Value: 10000 } }] };
+const looper = { ...actor, startNp: 0, reload: 3, svt: { ...dealer, skills: [battery] } };
+const twoWaves = { ...quest, waves: [[caster], [caster]] };
+const loop = simulate([looper], twoWaves, rel, { maxTurns: 2, roll: 1, mode: 'lazy' });
+assert.ok(loop.cleared);
+const reload = checkAppends([looper], twoWaves, rel, { roll: 1 }, loop, [[{ id: 5, level: 0, value: 0 }]]);
+assert.equal(reload.appendAdvice?.[0].to, 1);
+assert.match(reload.appendAdvice![0].reason, /2턴.*1번 스킬/);
 const eventParty = search([{ svt: dealer, npLv: 1, skillLv: 10, atk: 10000, weight: 1 }], [dealer], [], quest, rel, {
   ...settings, plainCe: { r3: 0, r4: 1, r5: 0 },
   eventCe: { name: '이벤트 예장', np: 0, power: 0, atk: 1000, buffs: { buster: 100, arts: 500, npDamage: 200 },

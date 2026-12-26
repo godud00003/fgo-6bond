@@ -11,7 +11,7 @@ export interface RosterEntry {
   /** 스킬 1~3의 레벨. 있으면 skillLv 대신 쓴다. */
   skills?: number[];
   /** 어펜드 레벨 0은 미개방. 2·5가 없으면 기존 저장값 또는 조건 탭의 설정을 따른다. */
-  append2Lv?: number; append3Lv?: number; append5Lv?: number;
+  append1Lv?: number; append2Lv?: number; append3Lv?: number; append4Lv?: number; append5Lv?: number;
   /** 예전 저장 데이터의 어펜드 5 재장전 횟수와 어펜드 2 시작 NP. */
   reload?: number;
   startNp?: number;
@@ -32,7 +32,7 @@ export interface LoginImport {
 }
 
 // 어펜드 스킬 2(마력장전) 레벨별 시작 NP(%)
-const APPEND2 = [10, 11, 12, 13, 14, 15, 16, 17, 18, 20];
+export const APPEND2 = [10, 11, 12, 13, 14, 15, 16, 17, 18, 20];
 export const rosterStartNp = (r: RosterEntry) => r.append2Lv === undefined ? r.startNp : (APPEND2[r.append2Lv - 1] ?? 0) * 100;
 export const rosterReload = (r: RosterEntry) => {
   const lv = r.append5Lv;
@@ -111,6 +111,7 @@ export function importLogin(text: string, servants: Servant[], ces: BondCE[], bo
       skillLv: Math.min(u.skillLv1, u.skillLv2, u.skillLv3), skills: [u.skillLv1, u.skillLv2, u.skillLv3],
       atk: u.atk, fou: (u.adjustAtk ?? 0) * 10, level: u.lv, bond,
       asc: u.dispLimitCount !== undefined && u.dispLimitCount >= 0 && u.dispLimitCount <= 4 ? u.dispLimitCount : undefined,
+      append1Lv: append?.get(100) ?? 0, append4Lv: append?.get(103) ?? 0,
       append2Lv: append?.get(101) ?? 0, append3Lv: append?.get(102) ?? 0, append5Lv: append?.get(104) ?? 0,
       bondMax: bond >= bondCap, bond15: bond >= 15,
     };
@@ -229,6 +230,7 @@ function importChaldea(json: any, servants: Servant[], ces: BondCE[], boards: Cl
       lv: level >= 120 ? '120' : level >= 100 ? '100' : 'max',
       skillLv: Math.min(...skills), skills,
       atk: atkAt(svt, level, maxLv) + fou, fou, level, bond, asc,
+      append1Lv: append[0] ?? 0, append4Lv: append[3] ?? 0,
       append2Lv: append[1] ?? 0, append3Lv: append[2] ?? 0, append5Lv: append[4] ?? 0,
       grand: st.grandSvt === true,
       bondMax: bond >= bondCap, bond15: bond >= 15,

@@ -1,7 +1,8 @@
 // 기본 모드는 보구만 계산한다. 커맨드 탐색 모드는 확정 패의 평타도 처리한다.
 // 적의 행동(피격 NP, 디버프, 사망)은 계산하지 않는다.
 // 후열: 전열이 퇴장(보구의 즉사 효과)하거나 오더 체인지를 쓰면 후열 선두가 들어온다.
-import type { ActorCfg, BuffDef, Card, ClassScore, EnemyDef, Fn, NP, Op, QuestData, Rel, Servant, SimResult, Skill, Sv, TurnLog } from './types.ts';
+import { APPEND2 } from './importLogin.ts';
+import type { AppendTrial, ActorCfg, BuffDef, Card, ClassScore, EnemyDef, Fn, NP, Op, QuestData, Rel, Servant, SimResult, Skill, Sv, TurnLog } from './types.ts';
 
 const CARD_TRAIT: Record<string, number> = { arts: 4001, buster: 4002, quick: 4003, extra: 4004 };
 const CARD_DMG: Record<string, number> = { arts: 1, buster: 1.5, quick: 0.8 };
@@ -1686,11 +1687,14 @@ function initState(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra 
     if (lv > 0) for (const fn of a.cfg.svt.append3?.attack ?? []) applyFn(s, a, fn, lv - 1, a);
     // 이벤트 예장의 공격 위력 UP(이벤트 특공): 조건 없이 전투 내내 걸린다
     if (a.cfg.power) applyFn(s, a, { t: 'addStateShort', tg: 'self', sv: { Rate: 1000, Turn: -1, Count: -1, Value: a.cfg.power }, b: [{ t: 'upDamage' }] }, 0, a);
+    const permanent = (val: number | undefined, d: BuffDef) => {
+      if (val) a.buffs.push({ t: d.t, val, turn: -1, count: -1, d });
+    };
+    const { append1Lv, append4Lv } = a.cfg;
+    if (append1Lv) permanent(300 + 20 * (append1Lv === 10 ? 10 : append1Lv - 1), { t: 'upCommandall', cs: [4004] });
+    if (append4Lv) permanent(200 + 10 * (append4Lv === 10 ? 10 : append4Lv - 1), { t: 'upCriticaldamage' });
     const ce = a.cfg.ceBuffs;
     if (ce) {
-      const permanent = (val: number | undefined, d: Buff['d']) => {
-        if (val) a.buffs.push({ t: d.t, val, turn: -1, count: -1, d });
-      };
       for (const color of Object.keys(CE_CARD) as (keyof typeof CE_CARD)[]) permanent(ce[color], { t: 'upCommandall', cs: [CE_CARD[color]] });
       permanent(ce.attack, { t: 'upAtk' });
       permanent(ce.npDamage, { t: 'upNpdamage', v: [3030] });
@@ -2000,6 +2004,7 @@ function* commandOrders(nps: Command[], cards: Command[], counts: Map<Card, numb
 }
 
 function fireCommands(s: State, plan: Command[], pos: number, log: TurnLog, afterNp = false) {
+  log.plan = { cards: plan, target: pos };
   const color = plan[0].color;
   const colors = new Set(plan.map((x) => x.color));
   const mighty = colors.size === 3, chain = plan.length === 3 && colors.size === 1;
@@ -2260,24 +2265,32 @@ export function simulateCommands(front: ActorCfg[], quest: QuestData, rel: Rel, 
 // 기록한 행동을 그대로 다시 재생할 수 있으므로, 스킬을 하나씩 빼고 재생해 봐서 그래도 같은 턴 안에 클리어되면 뺀다.
 
 /** 턴별 행동 목록을 그대로 실행한다. 할 수 없는 행동이 있거나 클리어하지 못하면 null. */
-function replay(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra & { roll: number }, script: Op[][]): SimResult | null {
-  const s = initState(front, quest, rel, opt);
+interface ReplayTrace { turn: number; log: TurnLog[]; skill?: number; gauge?: number }
+function replay(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra & { roll: number }, script: Op[][], turns?: TurnLog[], failure?: ReplayTrace): SimResult | null {
+  const s = initState(front, quest, rel, turns?.some((t) => t.plan) ? { ...opt, commandSearch: true, cardNp: 0 } : opt);
   s.noAid = true;
   const total = countTotal(quest), bars = countBars(quest);
   if (!total) return null;
   loadWave(s);
   const onField = (i: number) => (i < 0 ? s.master ?? undefined : s.actors.find((a) => slot(a) === i));
   const log: TurnLog[] = [];
+  if (failure) { failure.log = log; failure.skill = failure.gauge = undefined; }
   for (let t = 0; t < script.length; t++) {
     const entry: TurnLog = { turn: t + 1, wave: s.wave + 1, skills: [], nps: [] };
+    if (failure) failure.turn = t + 1;
+    const plan = turns?.[t].plan;
     let picked = false; // 이 턴의 보구 카드를 골랐는가: 고르는 시점에 쏠 보구 전부의 NP가 100%여야 한다
     for (const op of script[t]) {
+      if (plan && op[0] === 'n') continue;
       if (op[0] === 'n' && !picked) {
         picked = true;
         for (const o of script[t]) {
           if (o[0] !== 'n') continue;
           const x = onField(o[1]);
-          if (x && !npReady(s, x)) return null;
+          if (x && !npReady(s, x)) {
+            if (failure) failure.gauge = x.gauge;
+            return null;
+          }
         }
       }
       if (op[0] === 'x') { if (!swapOut(s, entry)) return null; continue; }
@@ -2290,13 +2303,124 @@ function replay(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra & {
         continue;
       }
       const target = onField(op[3]) ?? a;
-      if (!available(s).some((r) => r.a === a && r.i === op[2]) && !(a === s.master && a.cd[op[2]] === 0)) return null;
+      if (!available(s).some((r) => r.a === a && r.i === op[2]) && !(a === s.master && a.cd[op[2]] === 0)) {
+        if (failure) failure.skill = op[2] + 1;
+        return null;
+      }
       useSkill(s, { a, i: op[2] }, target, entry);
+    }
+    if (plan) {
+      for (const x of plan.cards) {
+        const a = onField(x.actor);
+        if (!a || a.disabled) return null;
+        if (x.np && !npReady(s, a)) {
+          if (failure) failure.gauge = a.gauge;
+          return null;
+        }
+        if (!x.np && (s.hand !== x.actor || (x.crit && !commandCrit(a, x.color, s.stars)))) return null;
+      }
+      fireCommands(s, plan.cards, plan.target, entry);
     }
     log.push(entry);
     if (endTurn(s, entry)) return { cleared: true, turns: t + 1, killed: s.killed, total, log, broken: s.broken, bars };
   }
   return null;
+}
+
+// 예장 NP를 보존하면서 같은 행동 순서로 육성 조합을 검증한다.
+export function checkAppends(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra & { roll: number },
+  res: SimResult, trials: (AppendTrial[] | undefined)[]): SimResult {
+  const jobs = trials.flatMap((list, slot) => (list ?? []).map((trial) => ({ ...trial, slot })))
+    .filter(({ id, slot }) => {
+      if (id === 3) return front[slot].svt.append3?.attack.length;
+      if (id === 1 || id === 4) return res.log.some((t) => t.plan?.cards.some((x) => x.actor === slot && (id === 1 || x.crit)));
+      return true;
+    }).sort((a, b) => a.id - b.id);
+  if (!jobs.length) return trials.some((x) => x?.length) ? { ...res, appendAdvice: [] } : res;
+  const actors = (res.forms ? withForms(front, res.forms) : front).map((a) => ({ ...a }));
+  const script = res.log.map((t) => t.ops ?? []);
+  const failure: ReplayTrace = { turn: 0, log: [] };
+  const run = () => replay(actors, quest, rel, opt, script, res.log, failure);
+  const setLevel = ({ id, slot, level, value }: typeof jobs[number], lv: number) => {
+    const a = actors[slot];
+    const v = lv === level ? value : lv;
+    if (id === 1) a.append1Lv = v;
+    if (id === 2) a.startNp = front[slot].startNp - 2000 + (lv === level ? value : APPEND2[lv - 1] * 100);
+    if (id === 3) a.append3Lv = v;
+    if (id === 4) a.append4Lv = v;
+    if (id === 5) a.reload = lv === level ? value : lv === 10 ? 3 : lv >= 6 ? 2 : 1;
+  };
+  const selected: typeof jobs = [];
+  const advice: NonNullable<SimResult['appendAdvice']> = [];
+  const verified = (r: SimResult) => ({ ...res, ...r, appendAdvice: advice });
+  for (const job of jobs) setLevel(job, job.level);
+  const actual = run();
+  if (actual) return verified(actual);
+  for (const job of jobs) setLevel(job, 10);
+  let best = run();
+  if (!best) return { ...res, appendUnverified: true };
+  // 먼저 개방 수를 줄인 다음 남은 항목마다 낮은 레벨부터 확인한다.
+  const needed = jobs.filter((job) => {
+    setLevel(job, job.level);
+    const result = run();
+    if (result) { best = result; return false; }
+    setLevel(job, 10);
+    return true;
+  });
+  for (const job of needed) {
+    const { slot, id, level, value } = job;
+    const svt = actors[slot].svt;
+    let to = 10;
+    setLevel(job, level);
+    const current = run();
+    if (current) { best = current; continue; }
+    for (let lv = Math.max(1, level + 1); lv < 10; lv++) {
+      if (id === 5 && (lv !== 1 && lv !== 6 || (lv === 1 ? 1 : 2) <= value)) continue;
+      if (id === 2 && APPEND2[lv - 1] * 100 <= value) continue;
+      setLevel(job, lv);
+      const result = run();
+      if (result) { best = result; to = lv; break; }
+    }
+    setLevel(job, to);
+    selected.push(job);
+    advice.push({ name: svt.name, id, from: level, to, reason: '' });
+  }
+  // 최종 조합에서 해당 항목만 원래대로 되돌려 실제로 달라지는 턴을 찾는다.
+  for (const [index, item] of advice.entries()) {
+    const job = selected[index];
+    setLevel(job, job.level);
+    const without = run();
+    if (without) {
+      best = without;
+      continue;
+    }
+    setLevel(job, item.to);
+    const { turn, skill, gauge } = failure;
+    if (job.id === 2) {
+      const gap = gauge !== undefined && gauge < 10000 ? `보구 사용 시 NP가 ${(10000 - gauge) / 100}% 부족합니다.`
+        : `${skill ? skill + '번 스킬' : '행동'}에 필요한 NP가 부족합니다.`;
+      item.reason = `${turn}턴 ${gap} 시작 NP를 ${job.value / 100}%에서 ${APPEND2[item.to - 1]}%로 올립니다.`;
+    } else if (job.id === 5) {
+      const count = item.to === 10 ? 3 : item.to >= 6 ? 2 : 1;
+      item.reason = `${turn}턴에 ${skill ? skill + '번 ' : ''}스킬을 다시 쓰려면 쿨타임을 1턴 줄여야 합니다. 재장전 ${count}회가 필요합니다.`;
+    } else {
+      const effect = job.id === 1 ? 'Extra 공격 성능' : job.id === 4 ? '크리티컬 위력' : actors[job.slot].svt.append3!.name;
+      item.reason = `${effect} 강화가 필요합니다. 현재 레벨로는 ${res.turns}턴 내에 클리어할 수 없습니다.`;
+      for (const t of best.log) {
+        const prev = failure.log[t.turn - 1];
+        if (!prev) break;
+        const hits = (l: TurnLog) => [...l.nps, ...l.commands ?? []].flatMap((x) => x.hits);
+        const before = hits(prev);
+        const after = hits(t);
+        const k = after.findIndex((h, k) => h.enemy === before[k]?.enemy && h.dmg > before[k].dmg);
+        if (k < 0) continue;
+        const old = before[k], diff = after[k];
+        item.reason = `${effect} 강화로 ${t.turn}턴 ${diff.enemy} 대상 피해 증가 · ${old.dmg.toLocaleString()} → ${diff.dmg.toLocaleString()}`;
+        break;
+      }
+    }
+  }
+  return { ...verified(best), appendAdvice: advice.filter((item) => item.reason) };
 }
 
 /**

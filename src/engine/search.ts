@@ -1,11 +1,12 @@
 // 클리어 가능한 전열 조합을 찾고, 그 위에서 인연 포인트 총합이 최대가 되는 파티·예장을 고른다.
-import { canGiveCommandControl, canMonopolize, enemyAffinity, keepsHand, canSupportCommands, COMMAND_SPELL_NAME, hasCommandControl, simulateBest, trimSkills } from './sim.ts';
-import type { ActorCfg, BondCE, CEBuffs, ClassScore, EventCEBuild, EventCEPreset, MysticCode, QuestData, Rel, Servant, SimResult } from './types.ts';
+import { canGiveCommandControl, canMonopolize, enemyAffinity, keepsHand, canSupportCommands, COMMAND_SPELL_NAME, hasCommandControl, simulateBest, trimSkills, checkAppends } from './sim.ts';
+import type { ActorCfg, AppendTrial, BondCE, CEBuffs, ClassScore, EventCEBuild, EventCEPreset, MysticCode, QuestData, Rel, Servant, SimResult } from './types.ts';
 
 export interface PoolEntry {
   svt: Servant; npLv: number; skillLv: number; atk: number; weight: number; bond15?: boolean;
+  appendTrials?: AppendTrial[];
   /** 스킬별 레벨, 서번트별 시작 NP(없으면 공통 설정) */
-  skillLvs?: number[]; startNp?: number; append3Lv?: number;
+  skillLvs?: number[]; startNp?: number; append1Lv?: number; append3Lv?: number; append4Lv?: number;
   /** 어펜드 스킬 5(스킬 재장전) 횟수(없으면 공통 설정) */
   reload?: number;
   /** 인연 레벨(알 때만). 인연 랭크 조건이 붙은 이벤트 보너스 판정에 쓴다. */
@@ -367,7 +368,7 @@ export function findCores(
   // 이벤트 보너스의 공격 위력 UP: 전투 내내 걸린 것으로 본다(고정 출전 NPC와 지정 서포트에는 적용하지 않는다)
   const evPower = (s: Servant, rank = 0) => { const v = eventBonusOf(s, quest, st.eventAt, rank).power; return v ? { power: v } : {}; };
   const cfg = (p: PoolEntry, role: 'dealer' | 'support', plusAtk = 0): ActorCfg =>
-    ({ svt: p.svt, npLv: p.npLv, skillLv: p.skillLv, skillLvs: p.skillLvs, atk: p.atk + (p.guest ? 0 : plusAtk), startNp: p.startNp ?? st.startNp, reload: p.reload ?? st.reload ?? 0, append3Lv: p.append3Lv, role, npc: p.guest || undefined, ...(p.guest ? {} : evPower(p.svt, p.bondLv)) });
+    ({ svt: p.svt, npLv: p.npLv, skillLv: p.skillLv, skillLvs: p.skillLvs, atk: p.atk + (p.guest ? 0 : plusAtk), startNp: p.startNp ?? st.startNp, reload: p.reload ?? st.reload ?? 0, append1Lv: p.append1Lv, append3Lv: p.append3Lv, append4Lv: p.append4Lv, role, npc: p.guest || undefined, ...(p.guest ? {} : evPower(p.svt, p.bondLv)) });
   /** 프렌드의 ATK(포우 제외): 레벨 90 이하 설정이면 기본 최대 레벨, 그보다 높으면 그 레벨의 수치(레벨별 표가 없으면 100·120 수치 중 낮은 쪽) */
   const fLv = st.friendLv ?? 90;
   const lentAtk = (s: Servant): number =>
@@ -487,7 +488,7 @@ export function findCores(
 
   /** 전투 결과를 가르는 육성 상태(값이 클수록 유리): 시작 NP, 스킬 재장전, 스킬 레벨, 보구 레벨, (공격 보구면) ATK */
   const specOf = (c: ActorCfg): number[] =>
-    [c.startNp, c.reload ?? 0, ...[0, 1, 2].map((i) => c.skillLvs?.[i] ?? c.skillLv), c.npLv, c.append3Lv ?? 0, c.power ?? 0, ...(c.svt.np?.dmg || c.svt.npTo || c.svt.npNext || c.svt.skTo?.np.dmg ? [c.atk] : [])];
+    [c.startNp, c.reload ?? 0, ...[0, 1, 2].map((i) => c.skillLvs?.[i] ?? c.skillLv), c.npLv, c.append1Lv ?? 0, c.append3Lv ?? 0, c.append4Lv ?? 0, c.power ?? 0, ...(c.svt.np?.dmg || c.svt.npTo || c.svt.npNext || c.svt.skTo?.np.dmg ? [c.atk] : [])];
   // 클래스 스코어가 내 서번트와 프렌드에서 다르면 육성 상태가 같아도 결과가 다를 수 있다
   const scoreDiff = JSON.stringify(st.score ?? null) !== JSON.stringify(st.friendScore ?? null);
 
@@ -898,7 +899,13 @@ export function prepareSearchResults(parts: CorePart[], pool: PoolEntry[], all: 
     const core = bySim.get(r.sim);
     if (!core) return r;
     let t = trimmed.get(r.sim);
-    if (!t) trimmed.set(r.sim, (t = trimSkills(core.lu, quest, rel, { mc: core.mc?.skills, cardNp: st.cardNp, commandSpell: !!core.cs, score: st.score, friendScore: st.friendScore, roll: st.roll, debuff: st.debuff }, r.sim)));
+    if (!t) {
+      const opt = { mc: core.mc?.skills, cardNp: st.cardNp, commandSpell: !!core.cs, score: st.score, friendScore: st.friendScore, roll: st.roll, debuff: st.debuff };
+      const base = trimSkills(core.lu, quest, rel, opt, r.sim);
+      const trials = core.lu.map((a) => a.friend || a.npc ? undefined : byNo.get(a.svt.no)?.appendTrials);
+      t = checkAppends(core.lu, quest, rel, opt, base, trials);
+      trimmed.set(r.sim, t);
+    }
     const ops = t.log.flatMap((x) => x.ops ?? []);
     const usedCs = t.log.some((x) => x.skills.some((k) => k.skill === COMMAND_SPELL_NAME));
     const masterUses = ops.filter((o) => o[0] === 's' && o[1] === -1).length - (usedCs ? 1 : 0);

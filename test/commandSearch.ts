@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { boardScore } from '../src/engine/importLogin.ts';
 import { autoEventCE, findCores, rankDealers, search, type Settings } from '../src/engine/search.ts';
-import { simulateBest, simulateCommands } from '../src/engine/sim.ts';
+import { checkAppends, simulateBest, simulateCommands } from '../src/engine/sim.ts';
 import type { ActorCfg, ClassBoard, EnemyDef, EventCEPreset, Fn, MysticCode, QuestData, Rel, Servant } from '../src/engine/types.ts';
 
 const read = <T>(file: string): T => JSON.parse(fs.readFileSync(new URL('../public/data/jp/' + file, import.meta.url), 'utf8'));
@@ -36,6 +36,25 @@ const front: ActorCfg[] = [
 const score = { pretender: [200, 200, 200, 100], lancer: [200, 200, 200, 100] };
 const result = simulateCommands(front, banquet, rel, { maxTurns: 3, roll: 0.9, commandSearch: true, mc: gear.skills, score });
 assert.ok(result?.cleared);
+const replayed = checkAppends(front.map((a) => ({ ...a, append1Lv: 10, append4Lv: 10 })), banquet, rel,
+  { roll: 0.9, mc: gear.skills, score }, result,
+  front.map(() => [1, 4].map((id) => ({ id, level: 0, value: 0 }))));
+assert.deepEqual(replayed.appendAdvice, []);
+assert.deepEqual(replayed.log.map((t) => t.commands), result.log.map((t) => t.commands));
+// 같은 카드 순서로 2웨이브의 마지막 Extra까지 필요한 HP를 구성한다.
+const boosted = front.map((a) => ({ ...a, append1Lv: 10, append4Lv: 10 }));
+const boostedLog = checkAppends(boosted, banquet, rel, { roll: 0.9, mc: gear.skills, score }, result,
+  [[{ id: 5, level: 0, value: 0 }]]);
+const damage = (t: typeof result.log[number]) => t.commands!.map((x) => x.hits[0].dmg);
+const boostedHits = damage(boostedLog.log[1]);
+assert.ok(boostedHits[0] > damage(result.log[1])[0]);
+assert.ok(boostedHits[3] > damage(result.log[1])[3]);
+const tougher = structuredClone(banquet);
+tougher.waves[1][0].bars[0] = boostedHits.reduce((a,b) => a+b);
+const training = checkAppends(boosted, tougher, rel, { roll: 0.9, mc: gear.skills, score }, result,
+  front.map(() => [1, 4].map((id) => ({ id, level: 0, value: 0 }))));
+assert.deepEqual(training.appendAdvice?.map((x) => [x.id, x.to]), [[1, 10], [4, 10]]);
+assert.ok(training.appendAdvice?.every((x) => x.reason.includes('2턴 스프리건')));
 assert.equal(result.turns, 3);
 assert.equal(result.log[1].nps.length, 0);
 assert.ok(result.log[1].commands?.some((c) => c.crit));
