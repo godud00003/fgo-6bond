@@ -13,6 +13,7 @@ type Data = Dataset;
 import { boardScore, importLogin, raiseTo90, rosterAtk, rosterGrand, rosterReload, rosterStartNp, type Roster, type RosterEntry, type Stock } from './engine/importLogin.ts';
 
 interface Prefs {
+  ownedMcIds?: number[];
   commandSearch?: boolean;
   /** 인연 예장 대신 끼우는 이벤트 예장의 등급별 장수. */
   ev3?: number; ev4?: number; ev5?: number;
@@ -81,7 +82,7 @@ function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Regio
   const [upd, setUpd] = useState('');
   const updating = useRef(false);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState<'party' | 'roster' | 'ce'>('party');
+  const [tab, setTab] = useState<'party' | 'roster' | 'ce' | 'mc'>('party');
   const [roster, setRoster] = usePersist<Roster>(`${ns}.roster`, {});
   const [stock, setStock] = usePersist<Stock>(`${ns}.stock`, {});
   const [prefs, setPrefs] = usePersist<Prefs>(`${ns}.prefs`, DEFAULT_PREFS);
@@ -151,6 +152,10 @@ function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Regio
   if (error) return <div className="app"><p className="error">데이터를 불러오지 못했습니다: {error}</p></div>;
   if (!data) return <div className="app"><p className="muted">데이터를 불러오는 중…</p></div>;
   const owned = Object.values(roster).filter((r) => r.owned).length;
+  const ownedMcs = data.mcs.filter((m) => !prefs.ownedMcIds || prefs.ownedMcIds.includes(m.id));
+  const saveMcs = (ids: number[]) => setPrefs((p) => ({
+    ...p, ownedMcIds: ids, mc: p.mc > 0 && !ids.includes(p.mc) ? -1 : p.mc,
+  }));
 
   return (
     <div className="app">
@@ -174,9 +179,11 @@ function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Regio
           <button className={tab === 'party' ? 'on' : ''} onClick={() => setTab('party')}>파티 추천</button>
           <button className={tab === 'roster' ? 'on' : ''} onClick={() => setTab('roster')}>내 서번트 ({owned})</button>
           <button className={tab === 'ce' ? 'on' : ''} onClick={() => setTab('ce')}>인연 예장</button>
+          <button className={tab === 'mc' ? 'on' : ''} onClick={() => setTab('mc')}>마술예장 ({ownedMcs.length}/{data.mcs.length})</button>
         </nav>
       </header>
-      <div hidden={tab !== 'party'}><PartyTab region={region} data={data} roster={roster} stock={stock} prefs={prefs} setPrefs={setPrefs} /></div>
+      <div hidden={tab !== 'party'}><PartyTab region={region} data={data} ownedMcs={ownedMcs} roster={roster} stock={stock} prefs={prefs} setPrefs={setPrefs} /></div>
+      {tab === 'mc' && <MysticCodeTab codes={data.mcs} owned={ownedMcs} save={saveMcs} />}
       {tab === 'roster' && <RosterTab region={region} data={data} roster={roster} setRoster={setRoster} onLogin={onLogin} fouDefault={prefs.fou} />}
       {tab === 'ce' && <CETab data={data} stock={stock} setStock={setStock} />}
       <footer className="muted">
@@ -260,7 +267,35 @@ function suggestTurns(q: QuestData): number {
   }, 0);
 }
 
-function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
+function MysticCodeTab({ codes, owned, save }: { codes: MysticCode[]; owned: MysticCode[]; save: (ids: number[]) => void }) {
+  const ids = owned.map((m) => m.id);
+  return (
+    <main>
+      <section className="card">
+        <h2>내 마술예장</h2>
+        <p className="muted small">없는 마술예장은 체크를 해제하세요. 체크한 예장만 파티 추천에 사용하며, 변경 사항은 서버별로 자동 저장됩니다.</p>
+        <div className="row">
+          <button onClick={() => save(codes.map((m) => m.id))}>전체 선택</button>
+          <button onClick={() => save([])}>전체 해제</button>
+          {!ids.length && <span className="small">마술예장 스킬 없이 탐색합니다.</span>}
+        </div>
+        <div className="grid mc-list">
+          {codes.map((m) => (
+            <label key={m.id} className="check">
+              <input type="checkbox" checked={ids.includes(m.id)}
+                onChange={(e) => save(e.target.checked ? [...ids, m.id] : ids.filter((id) => id !== m.id))} />
+              {m.face && <img className="mcicon" src={m.face} alt="" loading="lazy" />}
+              {m.name.replace(/^마술예장 /, '')}
+            </label>
+          ))}
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function PartyTab({ region, data, ownedMcs, roster, stock, prefs, setPrefs }: {
+  ownedMcs: MysticCode[];
   region: Region; data: Data; roster: Roster; stock: Stock; prefs: Prefs; setPrefs: (v: Prefs | ((p: Prefs) => Prefs)) => void;
 }) {
   const [query, setQuery] = useState('2부 6장 4절 2번째 배틀');
@@ -377,7 +412,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
       // 프렌드 예장 칸은 하나: 인연 예장이거나, 시작 NP 예장(np:수치)이거나
       friendCe: fNo && fNo !== 'np' && fNo !== 'auto' ? { no: Number(fNo), mlb: fMlb === '1' } : null, friendCeAuto: fNo === 'auto', friendStartNp: fNo === 'np' ? Number(fMlb) : 0, topN: 10, teapot: prefs.teapot,
       // 마술예장: -1 자동 선택, 0 사용 안 함, 그 외 지정
-      mc: data.mcs.find((m) => m.id === prefs.mc) ?? null, mcAuto: prefs.mc === -1 ? data.mcs : undefined, orderChange: prefs.oc, commandSpell: !!prefs.cs, npPlan: prefs.npPlan ?? true, commandSearch: prefs.commandSearch, cardNp: prefs.cardNp, debuff: !!prefs.debuff, allowDup: prefs.allowDup,
+      mc: ownedMcs.find((m) => m.id === prefs.mc) ?? null, mcAuto: prefs.mc === -1 ? ownedMcs : undefined, orderChange: prefs.oc && ownedMcs.length > 0, commandSpell: !!prefs.cs, npPlan: prefs.npPlan ?? true, commandSearch: prefs.commandSearch, cardNp: prefs.cardNp, debuff: !!prefs.debuff, allowDup: prefs.allowDup,
       commandPreviewMs: quick ? 15_000 : undefined,
       // 퀘스트가 편성을 강제하는 서번트는 검색 쪽에서 더한다(막간의 이야기·강화 퀘스트라고 해서 그 서번트가 필수인 것은 아니다)
       must: prefs.must ?? [],
@@ -394,7 +429,12 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
     const req = { pool: buildPool(data, roster, prefs), servants: data.servants, stock: ceStock, quest, rel: data.rel, settings };
     ws.forEach((w, index) => w.postMessage({ type: 'cores', req, shard: { index, count } }));
   };
-  useEffect(() => stopWorkers, []);
+  useEffect(() => {
+    setOutput(null);
+    setResultFilter(null);
+    setProgress(null);
+    return stopWorkers;
+  }, [prefs.ownedMcIds]);
 
   // 이 퀘스트에서 이벤트 보너스를 받는 서번트(서번트 풀 기준)
   const evGroups = useMemo(() => (quest
@@ -528,10 +568,10 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
             </select>
           </label>
           <label>마술예장 (레벨 10 기준)
-            <select value={prefs.mc} onChange={(e) => set('mc', Number(e.target.value))}>
-              <option value={-1}>자동 선택 (가장 도움이 되는 것)</option>
+            <select value={ownedMcs.length ? prefs.mc : 0} disabled={!ownedMcs.length} onChange={(e) => set('mc', Number(e.target.value))}>
+              <option value={-1}>자동 선택 (보유 예장 중)</option>
               <option value={0}>사용 안 함</option>
-              {data.mcs.map((m) => <option key={m.id} value={m.id}>{m.name.replace(/^마술예장 /, '')}</option>)}
+              {ownedMcs.map((m) => <option key={m.id} value={m.id}>{m.name.replace(/^마술예장 /, '')}</option>)}
             </select>
           </label>
           <label>평타로 얻는 NP 가정 (보구를 안 쓴 턴마다)
@@ -682,7 +722,7 @@ function PartyTab({ region, data, roster, stock, prefs, setPrefs }: {
               <p>{quickSearch && '빠른 탐색 범위에서 '}{prefs.ev3 || prefs.ev4 || event5 ? '고른 예장 조건으로' : '인연 예장만 끼고'} {prefs.maxTurns}턴 안에 {prefs.commandSearch ? '보구·커맨드로' : '보구로'} 정리할 수 있는 조합을 찾지 못했습니다.</p>
               <p className="small">
                 {prefs.commandSearch ? '커맨드 탐색은 카드가 확정된 턴의 평타만 계산합니다. ' : '평타를 섞으려면 커맨드 탐색을 켜세요. '}시도해 볼 것:
-                {prefs.mc === 0 && ' 마술예장을 자동 선택으로 ·'}
+              {prefs.mc === 0 && ownedMcs.length > 0 && ' 마술예장을 자동 선택으로 ·'}
                 {!prefs.friendCe.startsWith('np:') && ' 프렌드 예장을 시작 NP 예장으로(프렌드가 칼레이도스코프를 낀 경우) ·'}
                 {!prefs.oc && ' 오더 체인지 켜기 ·'}
                 {!prefs.cs && ' 령주 1획 사용 켜기 ·'}

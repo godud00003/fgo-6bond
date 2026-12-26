@@ -81,6 +81,10 @@ progress { flex: 1 1 160px; height: 10px; }
 .slotce.need { outline: 2px solid var(--accent); border-radius: 6px; }
 .ce.mc { display: inline-flex; align-items: center; gap: 6px; }
 .mcicon { width: 28px; height: 28px; object-fit: contain; }
+.mc-list label { padding: 8px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-size: 14px; }
+.mc-list label:has(input:checked) { background: var(--chip); }
+.mc-list label:hover { border-color: var(--accent); }
+.mc-list input { accent-color: var(--accent); }
 @media (max-width: 560px) { .row3 { grid-template-columns: repeat(3, minmax(0, 1fr)); } .row3 > .tag { grid-column: 1 / -1; justify-self: start; } }
 .mname { font-weight: 600; font-size: 14px; }
 .bond { color: var(--good); }
