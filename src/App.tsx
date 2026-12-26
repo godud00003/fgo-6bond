@@ -195,7 +195,7 @@ function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Regio
 
 // ------------------------------------------------------------------ 파티 추천
 
-const appendLabels = ['Extra 성능 +50%', '시작 NP +20%', '클래스별 적성', '크리티컬 위력 +30%', '스킬 재장전 3회'];
+const appendLabels = ['Extra +50%', '시작 NP +20%', '클래스 적성', '크리 위력 +30%', '재장전 3회'];
 const trainAppends = (p: Prefs) => p.trainAppends ?? (p.maxAppend ? [2, 5] : []);
 
 function buildPool(data: Data, roster: Roster, prefs: Prefs): PoolEntry[] {
@@ -675,15 +675,18 @@ function PartyTab({ region, data, ownedMcs, roster, stock, prefs, setPrefs }: {
                 onChange={(e) => set('trainAppends', e.target.checked ? [1, 2, 3, 4, 5] : [])} /> 어펜드 전부 Lv10</label>
               <label className="check" title="등록한 내 서번트 중 레벨 90 미만인 서번트를 레벨 90까지 올린 것으로 보고 계산합니다(ATK만 달라집니다). ★4 이하는 성배가 필요합니다. 결과에 어떤 서번트의 레벨을 올려야 하는지, 성배가 몇 개 드는지 표시됩니다."><input type="checkbox" checked={!!prefs.maxLevel} onChange={(e) => set('maxLevel', e.target.checked)} /> 레벨 90</label>
             </div>
-            <div className="opts">
+            <span className="ohead">
+              <span className="tag">어펜드 Lv10</span>
+              <span className="help" tabIndex={0} data-tip="선택한 어펜드는 Lv10으로 탐색합니다. 1(Extra 공격 성능)·4(크리티컬 위력)는 커맨드 탐색에서만, 3은 공격 적성이 맞는 적에게만 적용됩니다.">?</span>
+            </span>
+            <div className="opts append-options">
               {appendLabels.map((label, i) => {
                 const id = i + 1, selected = trainAppends(prefs);
                 return <label key={id} className="check"><input type="checkbox" checked={selected.includes(id)}
                   onChange={(e) => set('trainAppends', e.target.checked ? [...selected, id] : selected.filter((n) => n !== id))} />
-                  어펜드 {id} · {label}</label>;
+                  {id} · {label}</label>;
               })}
             </div>
-            <div className="small muted">선택한 어펜드는 Lv10으로 탐색합니다. 1·4는 커맨드 탐색에서만, 3은 공격 적성이 맞는 적에게만 적용됩니다.</div>
           </div>
           <div className="optgroup">
             <span className="ohead"><span className="tag">기타</span></span>

@@ -136,4 +136,5 @@ footer { font-size: 12px; margin-top: 24px; }
 
 .append-advice { margin: 12px 0; padding: 10px 14px; border-left: 3px solid currentColor; background: rgba(128,128,128,.08); }
 .append-advice > div { margin: 8px 0; line-height: 1.6; }
-.optgroup .opts + .opts { margin: 8px 0; }
+.optgroup .append-options { gap: 4px 14px; }
+.optgroup .append-options label { white-space: nowrap; gap: 3px; }
