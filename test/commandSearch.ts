@@ -227,6 +227,12 @@ for (const [stars, concentration, clears] of [[0, 50000, false], [29, 50000, fal
   const output = search(pool, roster, [], target, neutral, { ...settings, commandSearch: true });
   assert.equal(output.results.length > 0, clears, `stars=${stars}, focus=${concentration}`);
   assert.ok(output.results.every((r) => r.sim.log[0].commands?.some((c) => c.crit)));
+  for (const { sim } of output.results) {
+    const turn = sim.log[0];
+    assert.equal(turn.startStars, 0);
+    assert.equal(turn.skills.find((s) => s.starDelta)?.starDelta, stars);
+    assert.equal(turn.stars, stars);
+  }
   if (stars === 30 && clears) assert.ok(output.results.every((r) => r.sim.log[0].commands?.every((c) => !c.crit || c.card === 'buster')));
   assert.equal(search(pool, roster, [], target, neutral, settings).results.length, 0);
 }
@@ -243,6 +249,9 @@ const delayCheck = simulateCommands([
   maxTurns: 2, roll: 0.9, commandSearch: true,
 });
 assert.ok(delayCheck);
+assert.equal(delayCheck.log[0].nps[0].nextStars, 20);
+assert.equal(delayCheck.log[1].startStars, 70);
+assert.equal(delayCheck.log[1].stars, 50);
 assert.ok(delayCheck.log[0].skills.some((s) => s.skill.endsWith('(3스)')));
 assert.ok(delayCheck.log[1].commands?.some((c) => c.crit));
 

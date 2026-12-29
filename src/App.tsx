@@ -925,9 +925,9 @@ function Result({ r, rank, base, wait, raise, selectedNo }: { r: PartyResult; ra
           </p>
           {r.sim.log.map((t) => (
             <div key={t.turn} className="turn">
-              <b>{t.turn}턴</b> <span className="muted small">({t.wave}웨이브{t.stars !== undefined ? ` · 공격 직전 스타 ${t.stars}개` : ''}{t.target ? ` · 시작 타깃 ${t.target}` : ''})</span>
+              <b>{t.turn}턴</b> <span className="muted small">({t.wave}웨이브{t.stars !== undefined ? ` · 스타 ${t.startStars ?? 0}개(턴 시작) → ${t.stars}개(스킬 사용 후)` : ''}{t.target ? ` · 시작 타깃 ${t.target}` : ''})</span>
               {t.events?.map((e, k) => <div key={`e${k}`} className="np"><b className="sub">{e}</b></div>)}
-              {t.skills.length > 0 && <ol>{t.skills.map((s, k) => <li key={k}>{s.who} — {s.skill}{s.target ? ` → ${s.target}` : ''}</li>)}</ol>}
+              {t.skills.length > 0 && <ol>{t.skills.map((s, k) => <li key={k}>{s.who} — {s.skill}{s.target ? ` → ${s.target}` : ''}{!!s.starDelta && <span className="small muted"> · Lv.{s.starLevel} 스타 {s.starDelta > 0 ? '+' : ''}{s.starDelta}개</span>}</li>)}</ol>}
               {(t.attackOrder ?? t.nps.map((_, index) => ({ kind: 'np' as const, index }))).map(({ kind, index }, k) => {
                 if (kind === 'card') {
                   const c = t.commands![index];
@@ -938,7 +938,7 @@ function Result({ r, rank, base, wait, raise, selectedNo }: { r: PartyResult; ra
                 return (
                 <div key={k} className="np">
                   보구: {n.who} 「{n.np}」
-                  <span className="small muted"> {n.hits.length ? <>{n.hits.map((h) => `${h.enemy} ${h.dmg.toLocaleString()}/${h.hp.toLocaleString()}${h.kill ? ' 처치' : ''}`).join(' · ')} · NP 회수 {(n.refund / 100).toFixed(0)}%</> : '버프·디버프 보구 (대미지 없음)'}</span>
+                  <span className="small muted"> {n.hits.length ? <>{n.hits.map((h) => `${h.enemy} ${h.dmg.toLocaleString()}/${h.hp.toLocaleString()}${h.kill ? ' 처치' : ''}`).join(' · ')} · NP 회수 {(n.refund / 100).toFixed(0)}%</> : '버프·디버프 보구 (대미지 없음)'}{!!n.nextStars && ` · 다음 턴 스타 +${n.nextStars}개`}</span>
                 </div>
                 );
               })}

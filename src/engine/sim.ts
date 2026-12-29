@@ -48,8 +48,8 @@ interface State {
   used: number;
   /**
    * 지금 가진 스타: 앞 턴의 보구 효과로 확정 획득한 것 + 이번 턴에 스킬로 얻은 것.
-   * 스타가 있어야 쓸 수 있는 보구와 스타를 소비하는 스킬 효과의 판정에만 쓴다.
-   * 공격 히트로 생기는 스타는 확률이라 세지 않고, 쓰지 않은 스타는 턴이 끝나면 사라진다(불리한 쪽).
+   * 보구·스킬의 스타 조건과 커맨드 크리티컬 판정에 쓴다.
+   * 커맨드 탐색에서는 히트별 확정분만 더한다. 쓰지 않은 스타는 턴이 끝나면 사라진다.
    */
   stars: number;
   /** 이번 턴의 보구 효과·턴 종료 효과로 얻은 스타: 다음 턴에 쓸 수 있다 */
@@ -823,7 +823,8 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
   // 게이지: 오버차지 2단계부터 단계마다 오른다. 이 보구가 끝난 뒤에 반영한다.
   bpSync(s);
   if (bpOwn(a)) a.bpPend = (a.bpPend ?? 0) + a.cfg.svt.bp!.oc * (oc - 1);
-  const entry = { who: nameOf(a), np: np.name, hits: [] as TurnLog['nps'][0]['hits'], refund: 0 };
+  const nextBefore = s.starsNext;
+  const entry: TurnLog['nps'][number] = { who: nameOf(a), np: np.name, hits: [] as TurnLog['nps'][0]['hits'], refund: 0 };
   const starsBefore = s.stars;
   let refund = 0;
   const spent = a.gauge; // 이 보구에 소모한 NP(다른 아군의 '보구 사용 시 NP 환원' 계산용)
@@ -925,11 +926,14 @@ function fireNp(s: State, a: Actor, log?: TurnLog, chain = 0) {
       x.gauge = Math.min(npCap(x), x.gauge + Math.floor((spent * rate) / 100000) * 100);
     }
   }
-  log?.nps.push(entry);
-  if (log) (log.ops ??= []).push(['n', slot(a), chain]);
   // 보구 효과로 얻은 스타는 다음 턴에 쓸 수 있다
   s.starsNext += s.stars - starsBefore;
   s.stars = starsBefore;
+  if (log) {
+    if (s.commandSearch && s.starsNext > nextBefore) entry.nextStars = s.starsNext - nextBefore;
+    log.nps.push(entry);
+    (log.ops ??= []).push(['n', slot(a), chain]);
+  }
   for (const v of leaving) leave(s, v, log);
   if (toBack) leave(s, a, log, true);
   syncCond(s);
@@ -1229,6 +1233,7 @@ function useSkill(s: State, r: SkillRef, target: Actor, log?: TurnLog) {
   }
   const lv = skillLvOf(r);
   // 스타를 소비하는 추가 효과: 스타가 충분하면 소비하고 붙인다
+  const beforeStars = s.stars;
   const pay = !!sk.star && s.stars >= sk.star;
   if (pay) s.stars -= sk.star!;
   if (sk.loseStar) s.stars = Math.max(0, s.stars - sk.loseStar);
@@ -1252,7 +1257,8 @@ function useSkill(s: State, r: SkillRef, target: Actor, log?: TurnLog) {
   }
   s.turnSkills = (s.turnSkills ?? 0) + 1;
   const needsTarget = sk.fn.some((f) => f.tg === 'ptOne' || f.tg === 'ptOneOther');
-  log?.skills.push({ who: nameOf(r.a), skill: sk === COMMAND_SPELL ? sk.name : `${sk.name}(${r.i + 1}스)`, target: needsTarget ? nameOf(target) : undefined });
+  log?.skills.push({ who: nameOf(r.a), skill: sk === COMMAND_SPELL ? sk.name : `${sk.name}(${r.i + 1}스)`, target: needsTarget ? nameOf(target) : undefined,
+    ...(s.commandSearch && s.stars !== beforeStars ? { starDelta: s.stars - beforeStars, starLevel: lv } : {}) });
   if (log) (log.ops ??= []).push(['s', slot(r.a), r.i, slot(target)]);
   for (const who of locked) unblock(s, who, log);
 }
@@ -2105,7 +2111,7 @@ export function simulateCommands(front: ActorCfg[], quest: QuestData, rel: Rel, 
   function visit(s: State, turn: number, log: TurnLog[], usedCrit: boolean): SimResult | null {
     if (budget <= 0 || turn > opt.maxTurns || quest.waves.length - s.wave > opt.maxTurns - turn + 1) return null;
     if (opt.deadline !== undefined && performance.now() >= opt.deadline) return null;
-    const head: TurnLog = { turn, wave: s.wave + 1, skills: [], nps: [] };
+    const head: TurnLog = { turn, wave: s.wave + 1, skills: [], nps: [], startStars: s.stars };
     const base = cloneState(s);
     openForms(base, head);
     if (base.master && base.bench.length && base.actors.some((a) => a.cfg.swapOut)) orderChange(base, head);
@@ -2278,7 +2284,7 @@ function replay(front: ActorCfg[], quest: QuestData, rel: Rel, opt: SimExtra & {
   const log: TurnLog[] = [];
   if (failure) { failure.log = log; failure.skill = failure.gauge = undefined; }
   for (let t = 0; t < script.length; t++) {
-    const entry: TurnLog = { turn: t + 1, wave: s.wave + 1, skills: [], nps: [] };
+    const entry: TurnLog = { turn: t + 1, wave: s.wave + 1, skills: [], nps: [], startStars: s.stars };
     if (failure) failure.turn = t + 1;
     const plan = turns?.[t].plan;
     let picked = false; // 이 턴의 보구 카드를 골랐는가: 고르는 시점에 쏠 보구 전부의 NP가 100%여야 한다

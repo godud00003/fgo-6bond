@@ -304,11 +304,12 @@ export interface QuestData {
 
 export interface TurnLog {
   turn: number; wave: number;
-  skills: { who: string; skill: string; target?: string }[];
-  nps: { who: string; np: string; hits: { enemy: string; dmg: number; hp: number; kill: boolean }[]; refund: number }[];
+  skills: { who: string; skill: string; target?: string; starDelta?: number; starLevel?: number }[];
+  nps: { who: string; np: string; nextStars?: number; hits: { enemy: string; dmg: number; hp: number; kill: boolean }[]; refund: number }[];
   commands?: { who: string; card: Card | 'extra'; crit: boolean; hits: TurnLog['nps'][number]['hits'] }[];
   plan?: { cards: { actor: number; color: Card; np: boolean; crit?: boolean }[]; target: number };
   attackOrder?: { kind: 'np' | 'card'; index: number }[];
+  startStars?: number;
   stars?: number;
   target?: string;
   /** 교체·퇴장 같은 사건 */
