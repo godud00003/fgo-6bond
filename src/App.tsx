@@ -4,7 +4,7 @@ import SearchWorker from './worker.ts?worker&inline';
 import UpdateWorker from './update.worker.ts?worker&inline';
 import { DATA_FMT, REGION_KO, latestVer, loadCached, saveCached, type Dataset, type Region } from './update.ts';
 import { fetchQuest, namuQuery, resolveQuest, type Candidate } from './engine/quest.ts';
-import { EVENT_CE_NO, autoEventCE, eventBonusOf } from './engine/search.ts';
+import { EVENT_CE_NO, autoEventCE, eventCEOptions, eventBonusOf } from './engine/search.ts';
 import type { CEStock, CorePart, PartyResult, PoolEntry, ResultServant, SearchOutput, Settings } from './engine/search.ts';
 import type { WorkerMessage, WorkerReply } from './worker.ts';
 import type { BondCE, CEBuffs, EnemyDef, EventCEBuild, MysticCode, QuestData, Rel, Servant, War } from './engine/types.ts';
@@ -18,6 +18,7 @@ interface Prefs {
   /** 인연 예장 대신 끼우는 이벤트 예장의 등급별 장수. */
   ev3?: number; ev4?: number; ev5?: number;
   eventCEBuilds?: Record<number, EventCEBuild>;
+  eventCEByEvent?: Record<number, number>;
   /** 이벤트 보너스(서번트별 공격 위력 UP·인연 획득량 UP)를 자동으로 적용한다(기본 켬) */
   evAuto?: boolean;
   poolMode: 'all' | 'owned'; maxTurns: number; costCap: number; roll: number; append2: boolean; append5: boolean; fAppend2: boolean; fAppend5: boolean; fou: number;
@@ -320,11 +321,15 @@ function PartyTab({ region, data, ownedMcs, roster, stock, prefs, setPrefs }: {
   const [quickSearch, setQuickSearch] = useState(false);
   const [output, setOutput] = useState<(SearchOutput & { servants: ResultServant[] }) | null>(null);
   const [resultFilter, setResultFilter] = useState<{ no: number; results: PartyResult[] | null } | null>(null);
-  const eventCe = useMemo(() => autoEventCE(data.eventCes ?? [], quest, prefs.eventCEBuilds), [data.eventCes, quest, prefs.eventCEBuilds]);
+  const eventId = quest?.eventId;
+  const options = useMemo(() => eventCEOptions(data.eventCes ?? [], eventId), [data.eventCes, eventId]);
+  const selectedNo = eventId === undefined ? undefined : prefs.eventCEByEvent?.[eventId];
+  const automatic = useMemo(() => autoEventCE(options, quest, prefs.eventCEBuilds), [options, quest, prefs.eventCEBuilds]);
+  const eventCe = selectedNo ? autoEventCE(options, quest, prefs.eventCEBuilds, selectedNo) : automatic;
   const event5 = prefs.ev5 ?? (eventCe && (prefs.ev3 ?? 0) + (prefs.ev4 ?? 0) < 5 ? 1 : 0);
   const setEventCEBuild = (no: number, change: Partial<EventCEBuild>) => setPrefs((p) => ({
     ...p,
-    eventCEBuilds: { ...p.eventCEBuilds, [no]: { level: 1, mlb: true, ...p.eventCEBuilds?.[no], ...change } },
+    eventCEBuilds: { ...p.eventCEBuilds, [no]: { level: 1, mlb: eventCe?.mlb ?? false, ...p.eventCEBuilds?.[no], ...change } },
   }));
   const workers = useRef<Worker[]>([]);
   const stopWorkers = () => { for (const w of workers.current) w.terminate(); workers.current = []; };
@@ -445,7 +450,7 @@ function PartyTab({ region, data, ownedMcs, roster, stock, prefs, setPrefs }: {
     setResultFilter(null);
     setProgress(null);
     return stopWorkers;
-  }, [prefs.ownedMcIds]);
+  }, [prefs.ownedMcIds, selectedNo, prefs.eventCEBuilds, event5]);
 
   // 이 퀘스트에서 이벤트 보너스를 받는 서번트(서번트 풀 기준)
   const evGroups = useMemo(() => (quest
@@ -591,7 +596,7 @@ function PartyTab({ region, data, ownedMcs, roster, stock, prefs, setPrefs }: {
             </select>
           </label>
           <div>
-            <label title="인연 예장 대신 끼울 이벤트 예장 장수입니다. 보상 예장은 ★5 장수에 먼저 포함합니다.">이벤트 예장 (인연 예장 대신)
+            <label title="인연 예장 대신 끼울 이벤트 예장 장수입니다. 선택한 ★5 예장은 지정한 장수만큼 장착합니다.">이벤트 예장 (인연 예장 대신)
               <span className="evrow">
                 {([['ev3', 3], ['ev4', 4], ['ev5', 5]] as const).map(([k, star]) => {
                   const v = k === 'ev5' ? event5 : prefs[k] ?? 0;
@@ -604,8 +609,14 @@ function PartyTab({ region, data, ownedMcs, roster, stock, prefs, setPrefs }: {
                 })}
               </span>
             </label>
-            {eventCe && event5 > 0 && <fieldset className="event-ce-build">
-              <legend>{eventCe.name} (자동 선택)</legend>
+            {eventId !== undefined && options.length > 0 && event5 > 0 && <fieldset className="event-ce-build">
+              <legend>★5 이벤트 예장{event5 > 1 && ` (동일 예장 ${event5}장)`}</legend>
+              <select aria-label="★5 이벤트 예장 종류" value={eventCe?.no === selectedNo ? selectedNo ?? 0 : 0}
+                onChange={(e) => set('eventCEByEvent', { ...prefs.eventCEByEvent, [eventId]: Number(e.target.value) })}>
+                <option value={0}>{automatic ? `자동 (보상) · ${automatic.name}` : '자동 (효과 없음)'}</option>
+                {options.map((ce) => <option key={ce.no} value={ce.no}>{ce.reward ? '보상' : '가챠'} · {ce.name}</option>)}
+              </select>
+              {eventCe && <>
               <div className="row">
                 <label>예장 레벨
                   <input type="number" min={1} max={eventCe.maxLevel} value={eventCe.level} onChange={(e) => {
@@ -619,6 +630,7 @@ function PartyTab({ region, data, ownedMcs, roster, stock, prefs, setPrefs }: {
                 </label>
               </div>
               <span className="small muted">{eventEffectsText(eventCe)}</span>
+              </>}
             </fieldset>}
           </div>
           <label>찻주전자

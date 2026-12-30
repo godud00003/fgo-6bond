@@ -99,6 +99,17 @@ const automatic = autoEventCE(christmasCes, christmas);
 assert.equal(automatic?.name, '白雪と共に');
 assert.equal(automatic?.np, 5000);
 assert.equal(automatic?.buffs?.buster, 100);
+const gacha = autoEventCE(presets, christmas, undefined, 2725)!;
+assert.deepEqual([gacha.no, gacha.mlb, gacha.np, gacha.buffs?.special?.[0].value], [2725, false, 0, 250]);
+assert.equal(autoEventCE(presets, christmas, { 2725: { level: 20, mlb: true } }, 2725)?.buffs?.special?.[0].value, 300);
+assert.equal(autoEventCE(presets, christmas, undefined, 53)?.no, automatic?.no);
+assert.equal(autoEventCE(christmasCes.filter((ce) => !ce.reward), christmas, undefined, 2725)?.no, 2725);
+const gachaParty = search([{ svt: dealer, npLv: 1, skillLv: 10, atk: 10000, weight: 1 }], [dealer], [], christmas, rel, {
+  ...settings, startNp: 10000, plainCe: { r3: 0, r4: 0, r5: 1 }, eventCe: gacha,
+}).results[0];
+assert.equal(gachaParty.eventCe?.name, gacha.name);
+assert.equal(gachaParty.ces[0].mlb, false);
+assert.equal(gachaParty.cost, dealer.cost + gacha.cost);
 const autoParty = search([{ svt: dealer, npLv: 1, skillLv: 10, atk: 10000, weight: 1 }], [dealer], [], christmas, rel, {
   ...settings, plainCe: { r3: 0, r4: 0, r5: 1 }, eventCe: automatic,
 }).results[0];

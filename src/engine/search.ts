@@ -126,8 +126,11 @@ function plainCes(st: Settings, dealerCopies = 0): { ce: BondCE; mlb: boolean }[
 }
 /** 고정 출전 NPC와 효과 없는 이벤트 예장을 빼고 남는 내 예장 칸 */
 const ceRoom = (quest: QuestData, st: Settings) => 5 - (quest.guests?.length ?? 0) - plainCes(st).length;
-/** 고른 퀘스트의 ★5 보상 예장에 그 예장의 육성 설정을 적용한다. */
-export function autoEventCE(presets: EventCEPreset[], quest: QuestData | null, builds?: Record<number, EventCEBuild>):
+export function eventCEOptions(presets: EventCEPreset[], event?: number) {
+  return event === undefined ? [] : presets.filter((c) => c.rarity === 5 && c.events.includes(event));
+}
+/** 직접 고른 예장이 없거나 유효하지 않으면 보상 예장을 자동으로 고른다. */
+export function autoEventCE(presets: EventCEPreset[], quest: QuestData | null, builds?: Record<number, EventCEBuild>, selectedNo?: number):
   (NonNullable<Settings['eventCe']> & EventCEBuild & { no: number; maxLevel: number }) | null {
   const event = quest?.eventId;
   if (!quest || event === undefined) return null;
@@ -135,11 +138,12 @@ export function autoEventCE(presets: EventCEPreset[], quest: QuestData | null, b
   const powerFor = (effects: EventCEPreset['effects'][number]) => (effects.power ?? []).reduce((n, b) => b.event === event &&
     b.traits.every((t) => activeTraits.has(t)) ? n + b.value : n, 0);
   // 보상 예장이 여러 종이면 이벤트 특공, 시작 NP가 큰 순으로 고른다.
-  const ce = presets.filter((c) => c.reward && c.rarity === 5 && c.events.includes(event))
+  const options = eventCEOptions(presets, event);
+  const ce = options.find((c) => c.no === selectedNo) ?? options.filter((c) => c.reward)
     .sort((a, b) => powerFor(b.effects[1]) - powerFor(a.effects[1]) || (b.effects[1].np ?? 0) - (a.effects[1].np ?? 0))[0];
   if (!ce) return null;
   const build = builds?.[ce.no];
-  const mlb = build?.mlb ?? true;
+  const mlb = build?.mlb ?? !!ce.reward;
   const maxLevel = Math.max(1, Math.min(ce.atk.length, mlb ? ce.atk.length : ce.unmlbMaxLevel ?? ce.atk.length));
   const level = Math.min(maxLevel, Math.max(1, Math.trunc(build?.level ?? 1)));
   const effects = ce.effects[mlb ? 1 : 0];

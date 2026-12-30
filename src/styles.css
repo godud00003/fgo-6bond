@@ -67,6 +67,7 @@ progress { flex: 1 1 160px; height: 10px; }
 .evrow { display: flex; gap: 6px; }
 .evrow select { flex: 1; min-width: 0; }
 .event-ce-build { min-width: 0; margin: 8px 0 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.event-ce-build select { width: 100%; min-width: 0; margin-bottom: 6px; text-overflow: ellipsis; }
 .event-ce-build .row { margin: 0 0 4px; align-items: end; }
 .event-ce-build .row input[type='number'] { width: 78px; }
 .event-ce-build .row .check { padding-bottom: 7px; }
