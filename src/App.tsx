@@ -317,7 +317,8 @@ function PartyTab({ region, data, ownedMcs, roster, stock, prefs, setPrefs }: {
   const [note, setNote] = useState('');
   const [picked, setPicked] = useState<Candidate | null>(null);
   const [quest, setQuest] = useState<QuestData | null>(null);
-  const [loading, setLoading] = useState(false);
+  const selection = useRef(0);
+  const [loading, setLoading] = useState('');
   const [err, setErr] = useState('');
   const [progress, setProgress] = useState<number | null>(null);
   const [quickSearch, setQuickSearch] = useState(false);
@@ -348,19 +349,28 @@ function PartyTab({ region, data, ownedMcs, roster, stock, prefs, setPrefs }: {
   const pick = async (c: Candidate) => {
     stopWorkers();
     setProgress(null); setResultFilter(null);
-    setPicked(c); setQuest(null); setOutput(null); setErr(''); setLoading(true);
+    setPicked(c); setQuest(null); setOutput(null); setErr(''); setLoading('적 구성을 불러오는 중…');
+    const request = ++selection.current;
     try {
-      const q = await fetchQuest(c.quest.id, c.phase, data.names, c.label, data.servants);
+      const q = await fetchQuest(c.quest.id, c.phase, data.names, c.label, data.servants, message => {
+        if (request === selection.current) setLoading(message);
+      });
+      if (request !== selection.current) return;
       setQuest({ ...q, eventId: c.war.ev });
       const minTurns = suggestTurns(q);
       if (minTurns) set('maxTurns', Math.max(minTurns, 1));
-    } catch (e) { setErr(String(e)); }
-    setLoading(false);
+    } catch (e) {
+      if (request !== selection.current) return;
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+    setLoading('');
   };
   const doSearch = () => {
     stopWorkers();
     setProgress(null); setResultFilter(null);
     const r = resolveQuest(query, data.wars);
+    selection.current++;
+    setLoading(''); setErr('');
     setCands(r.candidates); setNote(r.note); setPicked(null); setQuest(null); setOutput(null);
     if (r.candidates.length === 1) void pick(r.candidates[0]);
   };
@@ -486,7 +496,8 @@ function PartyTab({ region, data, ownedMcs, roster, stock, prefs, setPrefs }: {
             ))}
           </ul>
         )}
-        {loading && <p className="muted">적 구성을 불러오는 중…</p>}
+        {loading && <p className="muted">{loading}</p>}
+        {picked && !quest && err && <p className="error">적 구성을 불러오지 못했습니다. {err} <button onClick={() => void pick(picked)}>다시 시도</button></p>}
         {quest && picked && (
           <div className="quest">
             <h3>{quest.name}</h3>
@@ -741,7 +752,7 @@ function PartyTab({ region, data, ownedMcs, roster, stock, prefs, setPrefs }: {
             <button onClick={() => { stopWorkers(); setProgress(null); }}>탐색 중지</button>
           </>}
         </div>
-        {err && <p className="error">{err}</p>}
+        {err && (!picked || quest) && <p className="error">{err}</p>}
       </section>
 
       {output && quest && (

@@ -1,3 +1,4 @@
+import { download } from '../atlas.ts';
 import { makeCompact } from '../../scripts/transform.mjs';
 import type { EnemyDef, NP, NpcSupport, QuestData, QuestRef, Servant, Skill, War } from './types.ts';
 
@@ -522,9 +523,7 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
   };
 }
 
-export async function fetchQuest(id: number, phase: number, names: Record<string, string>, title?: string, servants?: Servant[]): Promise<QuestData> {
-  const res = await fetch(`${API}/nice/JP/quest/${id}/${phase}`);
-  if (!res.ok) throw new Error(`퀘스트 데이터를 받지 못했습니다 (HTTP ${res.status})`);
-  const raw = await res.json();
+export async function fetchQuest(id: number, phase: number, names: Record<string, string>, title?: string, servants?: Servant[], retry: (message: string) => void = () => {}): Promise<QuestData> {
+  const raw = await download(`nice/JP/quest/${id}/${phase}`, retry);
   return localizeNpc(toQuestData(raw, names, title, servants, await fetchAis(raw)));
 }

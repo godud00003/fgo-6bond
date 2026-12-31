@@ -1,7 +1,8 @@
 // 게임 데이터 자동 업데이트: Atlas Academy에 새 데이터가 올라오면 브라우저에서 직접 받아 변환하고,
 // 결과를 이 브라우저(IndexedDB)에 저장한다. 변환 로직은 빌드 스크립트와 같은 것을 쓴다.
 // 한국 서버와 일본 서버의 데이터는 따로 받고 따로 저장한다.
-import { API, completeServants, missingServants, sourcesOf, transform, triggerSkillIds, upcomingEvents, type KoNames } from '../scripts/transform.mjs';
+import { download } from './atlas.ts';
+import { completeServants, missingServants, sourcesOf, transform, triggerSkillIds, upcomingEvents, type KoNames } from '../scripts/transform.mjs';
 import type { BondCE, ClassBoard, EventCEPreset, MysticCode, Rel, Servant, War } from './engine/types.ts';
 
 /** 게임 서버: 한국(KR) 또는 일본(JP) */
@@ -18,40 +19,7 @@ export interface Dataset {
 }
 
 type Progress = (text: string) => void;
-const RETRIES = 2;
 const PARALLEL = 4;
-
-async function download(path: string, retry: Progress, auxiliary = false) {
-  const timeout = path.startsWith('export/') ? 120_000 : 15_000;
-  for (let attempt = 0; ; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeout);
-    let transient = true;
-    let delay = 1000 * 2 ** attempt;
-    try {
-      const res = await fetch(API + path, { signal: controller.signal, cache: auxiliary ? 'default' : 'no-store' });
-      if (res.ok) return await res.json();
-      void res.body?.cancel().catch(() => {});
-      // Atlas에 등록되지 않은 보조 항목은 기존처럼 건너뛴다.
-      if (auxiliary && res.status === 404) return undefined;
-      transient = res.status === 408 || res.status === 429 || res.status >= 500;
-      const wait = res.headers.get('Retry-After');
-      if (wait) {
-        const ms = /^\d+$/.test(wait) ? Number(wait) * 1000 : Date.parse(wait) - Date.now();
-        if (ms > 60_000) transient = false;
-        else if (ms > delay) delay = ms;
-      }
-      throw new Error('HTTP ' + res.status);
-    } catch (error) {
-      const reason = controller.signal.aborted ? `${timeout / 1000}초 시간 초과` : error instanceof Error ? error.message : String(error);
-      if (!transient || attempt >= RETRIES) throw new Error(`${path} — ${reason}`);
-      retry(`${path} 재시도 ${attempt + 1}/${RETRIES} (${reason})`);
-    } finally {
-      clearTimeout(timer);
-    }
-    await new Promise(resolve => setTimeout(resolve, delay));
-  }
-}
 
 export async function latestVer(region: Region, retry: Progress = () => {}): Promise<Meta['ver']> {
   return (await download('info', retry))[region];
