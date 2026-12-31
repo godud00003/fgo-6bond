@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { API, koNames, sourcesOf, transform, triggerSkillIds, upcomingEvents } from './transform.mjs';
+import { API, completeServants, missingServants, koNames, sourcesOf, transform, triggerSkillIds, upcomingEvents } from './transform.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = path.join(root, 'data');
@@ -21,7 +21,7 @@ async function readSources(region) {
     const p = path.join(dataDir, file);
     // 두 서버가 함께 쓰는 파일(상성표 등)은 한 번만 받는다
     if (download && !fetched.has(file)) {
-      const res = await fetch(API + url);
+      const res = await fetch(API + url + '?v=' + info[url.split('/')[1]].hash);
       if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
       fs.writeFileSync(p, Buffer.from(await res.arrayBuffer()));
       fetched.add(file);
@@ -31,6 +31,12 @@ async function readSources(region) {
     if (fs.existsSync(p)) files[file] = JSON.parse(fs.readFileSync(p, 'utf8'));
     else if (!/basic_event/.test(file)) return null;
   }
+  if (download) await completeServants(region, files, async path => {
+    console.log('Recovering missing servant', path);
+    const res = await fetch(API + path);
+    if (!res.ok) throw Error(path + ': HTTP ' + res.status);
+    return res.json();
+  });
   return files;
 }
 const fetched = new Set();
@@ -50,6 +56,9 @@ async function readTriggerSkills(rawServants) {
 }
 
 function writeAll(region, outDir, out, extra) {
+  const missing = missingServants((region === 'JP' ? jp : kr)[region + '_basic_svt.json'], out.servants);
+  if (missing.length) throw Error('Missing servants: ' + missing.map(s => s.collectionNo));
+  console.log(region, 'last servant', out.servants.at(-1).no, out.servants.at(-1).name);
   fs.mkdirSync(outDir, { recursive: true });
   const metaFile = path.join(outDir, 'meta.json');
   // 데이터 버전: Atlas가 알려 주는 그 서버 데이터의 해시와 시각. 앱이 새 데이터가 있는지 판단하는 기준이다.

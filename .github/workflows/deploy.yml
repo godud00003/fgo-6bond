@@ -30,8 +30,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      # 최신 게임 데이터를 받는다. 받지 못하면 저장소에 들어 있는 데이터로 계속한다.
-      - run: npm run data || echo "데이터를 받지 못해 저장소의 데이터를 씁니다"
+      # 데이터가 불완전하면 기존 공개본을 유지한다.
+      - run: npm run data
       - run: npm run build
       # 파일 하나짜리 배포본도 같이 올린다(오프라인 보관용)
       - run: npm run single && cp fgo-bond.html dist/fgo-bond.html

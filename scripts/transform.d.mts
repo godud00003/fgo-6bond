@@ -6,6 +6,8 @@ export function sourcesOf(region: 'KR' | 'JP'): Record<string, string>;
 /** 한국어 이름표: 종류(svt·skill·np·ce·war·spot·quest·sub·mc·board) → id → 이름 */
 export type KoNames = Record<string, Record<string, unknown>>;
 export function koNames(files: Record<string, unknown>): KoNames;
+export function missingServants(basic: unknown[], detailed: unknown[]): { id: number; collectionNo: number }[];
+export function completeServants(region: 'KR' | 'JP', files: Record<string, unknown>, get: (path: string) => Promise<unknown>): Promise<void>;
 export const API: string;
 export function triggerSkillIds(rawServants: unknown[]): number[];
 /** 한국 서버에 아직 열리지 않은 다음 이벤트 후보(일본 서버 개최 순). est: 한국 서버 예상 개시 시각(초) */

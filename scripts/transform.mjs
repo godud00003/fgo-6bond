@@ -29,6 +29,25 @@ export const SOURCES_JP = {
 };
 /** 서버(KR·JP)별로 받아야 하는 원본 파일 */
 export const sourcesOf = (region) => (region === 'JP' ? SOURCES_JP : SOURCES);
+// 목록과 상세 파일이 다른 시점에 갱신되면 빠진 플레이어블 서번트만 개별 조회한다.
+export function missingServants(basic, detailed) {
+  const ids = new Set(detailed.filter(s => (s.collectionNo ?? s.no) > 0).map(s => s.id));
+  return basic.filter(s => ['normal', 'heroine'].includes(s.type) && s.collectionNo > 0 && !ids.has(s.id));
+}
+
+export async function completeServants(region, files, get) {
+  const list = files[region + '_nice_servant.json'];
+  const missing = missingServants(files[region + '_basic_svt.json'], list);
+  for (const s of missing) {
+    const detail = await get('nice/' + region + '/servant/' + s.id);
+    if (detail?.id !== s.id || detail.collectionNo !== s.collectionNo || detail.type !== s.type ||
+        !detail.skills?.length || !detail.noblePhantasms?.length) throw Error('서번트 상세 누락 #' + s.collectionNo);
+    const index = list.findIndex(x => x.id === s.id);
+    if (index < 0) list.push(detail);
+    else list[index] = detail;
+  }
+}
+
 export const API = 'https://api.atlasacademy.io/';
 
 /** 메인 인터루드(상설이 된 이벤트 스토리) 워들이 달려 있는 폴더 워 */

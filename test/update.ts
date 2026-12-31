@@ -12,17 +12,23 @@ try {
   globalThis.setTimeout = ((fn: () => void, ms: number) => timer(fn, ms === 15000 ? 100 : ms === 120000 ? ms : 1)) as typeof setTimeout;
   for (const region of ['KR', 'JP'] as const) {
     const paths = new Map(Object.entries(sourcesOf(region)).map(([name,path]) => [path,name]));
+    const roster = read(region + '_nice_servant.json');
+    const last = roster.filter((s: any) => s.type === 'normal' && s.collectionNo > 0).sort((a: any,b: any) => b.collectionNo - a.collectionNo)[0];
+    let recovered = false;
     let active = 0, peak = 0, attempts = 0;
     const messages: string[] = [];
     globalThis.fetch = async (url, init) => {
       const path = String(url).slice(API.length);
       const json = (value: unknown) => ({ ok: true, json: async () => value }) as Response;
       if (path === 'info') return json({ [region]: { timestamp: 123, hash: 'test' } });
+      if (path === 'export/' + region + '/nice_servant.json') return json(roster.filter((s: any) => s.id !== last.id));
+      if (path === 'nice/' + region + '/servant/' + last.id) { recovered = true; return json(last); }
       if (paths.has(path)) return json(read(paths.get(path)!));
       active++;
       peak = Math.max(peak, active);
       try {
         await new Promise(resolve => timer(resolve, 2));
+        if (path.endsWith('/963928')) return new Response(null, {status: 500});
         if (path.endsWith('/970400')) {
           attempts++;
           if (attempts === 1) return new Response(null, { status: 503 });
@@ -36,6 +42,8 @@ try {
       } finally { active--; }
     };
     const ds = await buildDataset(region, undefined, msg => messages.push(msg));
+    assert(recovered && ds.servants.some(s => s.id === last.id));
+    assert.equal(ds.meta.skipped, 1);
     assert.equal(peak, 4);
     assert.equal(attempts, 3);
     assert(messages.some(m => m.includes('재시도 1/2 (HTTP 503)')));

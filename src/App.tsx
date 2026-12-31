@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 // 인라인 워커: 파일을 직접 열어도(file://) 동작하도록 워커 코드를 번들 안에 넣는다
 import SearchWorker from './worker.ts?worker&inline';
 import UpdateWorker from './update.worker.ts?worker&inline';
-import { DATA_FMT, REGION_KO, latestVer, loadCached, saveCached, type Dataset, type Region } from './update.ts';
+import { DATA_FMT, REGION_KO, rosterIncomplete, latestVer, loadCached, saveCached, type Dataset, type Region } from './update.ts';
 import { fetchQuest, namuQuery, resolveQuest, type Candidate } from './engine/quest.ts';
 import { EVENT_CE_NO, autoEventCE, eventCEOptions, eventBonusOf } from './engine/search.ts';
 import type { CEStock, CorePart, PartyResult, PoolEntry, ResultServant, SearchOutput, Settings } from './engine/search.ts';
@@ -92,7 +92,7 @@ function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Regio
     const win = window as unknown as { __FGO_DATA__?: Data; __FGO_DATA_JP__?: Data };
     const embedded = region === 'KR' ? win.__FGO_DATA__ : win.__FGO_DATA_JP__;
     const dir = region === 'KR' ? 'data/' : 'data/jp/';
-    const get = (f: string) => fetch(`${import.meta.env.BASE_URL}${dir}${f}`).then((r) => {
+    const get = (f: string) => fetch(`${import.meta.env.BASE_URL}${dir}${f}`, { cache: 'no-store' }).then((r) => {
       if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`);
       return r.json();
     });
@@ -118,7 +118,8 @@ function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Regio
     try {
       if (manual) setUpd('새 데이터가 있는지 확인하는 중…');
       const ver = await latestVer(region, msg => { if (manual) setUpd(msg); });
-      if (ver.timestamp <= cur.meta.ver.timestamp) { updating.current = false; setUpd(manual ? '이미 최신 데이터입니다.' : ''); return; }
+      if (ver.timestamp < cur.meta.ver.timestamp || (ver.timestamp === cur.meta.ver.timestamp &&
+          !(manual && (cur.meta.skipped || await rosterIncomplete(region, cur.servants, setUpd))))) { updating.current = false; setUpd(manual ? '이미 최신 데이터입니다.' : ''); return; }
     } catch {
       updating.current = false;
       setUpd(manual ? '확인하지 못했습니다. 인터넷 연결을 확인하세요.' : '');
@@ -132,7 +133,7 @@ function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Regio
         const ds: Data = ev.data.dataset;
         await saveCached(region, ds);
         setData(ds);
-        setUpd(`새 게임 데이터로 업데이트했습니다 (서번트 ${ds.servants.length}기).`);
+        setUpd(`새 게임 데이터로 업데이트했습니다 (서번트 ${ds.servants.length}기).` + (ds.meta.skipped ? ` 보조 스킬 ${ds.meta.skipped}건 수신 실패 · 일부 효과 미반영` : ''));
       } else setUpd(`업데이트하지 못했습니다: ${ev.data.message}`);
       updating.current = false;
       w.terminate();
