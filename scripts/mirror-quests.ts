@@ -1,15 +1,17 @@
 import fs from 'node:fs';
 import { fetchAis, toQuestData, localizeNpc } from '../src/engine/quest.ts';
-import { download } from '../src/atlas.ts';
+import { gunzipSync } from 'node:zlib';
 
 const read = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const names = read('public/data/names.json'), servants = read('public/data/servants.json');
+// The JP quest endpoint can return 500 even when individual AI endpoints work.
+const phases = JSON.parse(gunzipSync(Buffer.from(read('scripts/gloucester.json'), 'base64')).toString());
 const records: Record<string, unknown> = {};
 for (const phase of [2, 1, 3]) {
   const id = 3000806;
   const key = id + '_' + phase;
   try {
-    const raw = await download('nice/JP/quest/' + id + '/' + phase, console.log);
+    const raw = phases[phase - 1];
     if (raw.id !== id || raw.phase !== phase || !raw.stages?.length) throw Error('Invalid phase');
     const ais = await fetchAis(raw);
     const q = await localizeNpc(toQuestData(raw, names, undefined, servants, ais));
