@@ -17,41 +17,96 @@ export interface Dataset {
   ko?: KoNames;
 }
 
-/** Atlas가 알려 주는 그 서버 데이터의 최신 버전 */
-export async function latestVer(region: Region): Promise<Meta['ver']> {
-  const res = await fetch(`${API}info`, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`버전 정보를 받지 못했습니다 (HTTP ${res.status})`);
-  return (await res.json())[region];
+type Progress = (text: string) => void;
+const RETRIES = 2;
+const PARALLEL = 4;
+
+async function download(path: string, retry: Progress, auxiliary = false) {
+  const timeout = path.startsWith('export/') ? 120_000 : 15_000;
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
+    let transient = true;
+    let delay = 1000 * 2 ** attempt;
+    try {
+      const res = await fetch(API + path, { signal: controller.signal, cache: auxiliary ? 'default' : 'no-store' });
+      if (res.ok) return await res.json();
+      void res.body?.cancel().catch(() => {});
+      // Atlas에 등록되지 않은 보조 항목은 기존처럼 건너뛴다.
+      if (auxiliary && res.status === 404) return undefined;
+      transient = res.status === 408 || res.status === 429 || res.status >= 500;
+      const wait = res.headers.get('Retry-After');
+      if (wait) {
+        const ms = /^\d+$/.test(wait) ? Number(wait) * 1000 : Date.parse(wait) - Date.now();
+        if (ms > 60_000) transient = false;
+        else if (ms > delay) delay = ms;
+      }
+      throw new Error('HTTP ' + res.status);
+    } catch (error) {
+      const reason = controller.signal.aborted ? `${timeout / 1000}초 시간 초과` : error instanceof Error ? error.message : String(error);
+      if (!transient || attempt >= RETRIES) throw new Error(`${path} — ${reason}`);
+      retry(`${path} 재시도 ${attempt + 1}/${RETRIES} (${reason})`);
+    } finally {
+      clearTimeout(timer);
+    }
+    await new Promise(resolve => setTimeout(resolve, delay));
+  }
 }
 
-/** 원본을 받아 앱용 데이터로 변환한다. 원본이 80MB가 넘으므로 워커에서 돌린다. ko: 일본 서버 데이터에 입힐 한국어 이름표 */
-export async function buildDataset(region: Region, ko: KoNames | undefined, onProgress: (text: string) => void): Promise<Dataset> {
-  const ver = await latestVer(region);
-  const SOURCES = sourcesOf(region);
+export async function latestVer(region: Region, retry: Progress = () => {}): Promise<Meta['ver']> {
+  return (await download('info', retry))[region];
+}
+
+export async function buildDataset(region: Region, ko: KoNames | undefined, onProgress: Progress): Promise<Dataset> {
+  const ver = await latestVer(region, onProgress);
   const files: Record<string, unknown> = {};
-  const names = Object.keys(SOURCES);
-  for (let i = 0; i < names.length; i++) {
-    onProgress(`원본 데이터 받는 중 (${i + 1}/${names.length})`);
-    const res = await fetch(API + SOURCES[names[i]], { cache: 'no-store' });
-    if (!res.ok) throw new Error(`${SOURCES[names[i]]}: HTTP ${res.status}`);
-    files[names[i]] = await res.json();
+  // 대용량 원본은 메모리 사용량을 제한하기 위해 순차 처리한다.
+  const sources = Object.entries(sourcesOf(region));
+  for (const [i, [name, path]] of sources.entries()) {
+    const label = `원본 데이터 받는 중 (${i + 1}/${sources.length})`;
+    onProgress(label);
+    files[name] = await download(path, msg => onProgress(label + ' · ' + msg));
   }
-  onProgress('보조 데이터 받는 중');
-  const triggerSkills: Record<number, unknown> = {};
-  for (const id of triggerSkillIds(files[`${region}_nice_servant.json`] as unknown[])) {
-    const res = await fetch(`${API}nice/JP/skill/${id}`);
-    if (res.ok) triggerSkills[id] = await res.json();
-  }
-  // 한국 서버에 아직 열리지 않은 다음 이벤트의 퀘스트 목록(일본 서버 데이터)
-  const upcoming: { event: unknown; wars: unknown[] }[] = [];
-  for (const event of region === 'KR' ? upcomingEvents(files) : []) {
-    const wars: unknown[] = [];
-    for (const id of event.warIds) {
-      const res = await fetch(`${API}nice/JP/war/${id}`);
-      if (res.ok) wars.push(await res.json());
+
+  const skills = triggerSkillIds(files[`${region}_nice_servant.json`] as unknown[]);
+  const events = region === 'KR' ? upcomingEvents(files) : [];
+  const paths = [...new Set([
+    ...skills.map(id => 'nice/JP/skill/' + id),
+    ...events.flatMap(event => event.warIds.map(id => 'nice/JP/war/' + id)),
+  ])];
+  const results = new Map<string, unknown>();
+  let next = 0, completed = 0, stopped = false;
+  const retries = new Map<string, string>();
+  const report = () => {
+    if (stopped) return;
+    const detail = retries.values().next().value;
+    onProgress(`보조 데이터 받는 중 (${completed}/${paths.length})` + (detail ? ' · ' + detail : ''));
+  };
+  report();
+  async function run() {
+    while (!stopped && next < paths.length) {
+      const path = paths[next++];
+      try {
+        const value = await download(path, msg => { retries.set(path, msg); report(); }, true);
+        if (value !== undefined) results.set(path, value);
+      } catch (error) {
+        stopped = true;
+        throw error;
+      }
+      retries.delete(path);
+      completed++;
+      report();
     }
-    upcoming.push({ event, wars });
   }
+  await Promise.all(Array.from({ length: PARALLEL }, run));
+  const triggerSkills: Record<number, unknown> = {};
+  for (const id of skills) {
+    const path = 'nice/JP/skill/' + id;
+    if (results.has(path)) triggerSkills[id] = results.get(path);
+  }
+  const upcoming = events.map(event => ({
+    event, wars: event.warIds.map(id => results.get('nice/JP/war/' + id)).filter(w => w !== undefined),
+  }));
   onProgress('변환하는 중');
   const now = Math.floor(Date.now() / 1000);
   const out = transform({ region, ko, files, triggerSkills, upcoming }, now) as unknown as Omit<Dataset, 'meta'>;

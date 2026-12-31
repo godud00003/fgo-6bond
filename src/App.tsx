@@ -114,15 +114,16 @@ function RegionApp({ region, setRegion }: { region: Region; setRegion: (r: Regio
   /** 이 서버의 새 데이터가 있으면 받아서 바꾼다. manual: 사용자가 직접 누른 경우(결과를 항상 알려 준다) */
   const checkUpdate = async (cur: Data, manual: boolean) => {
     if (updating.current) return;
+    updating.current = true;
     try {
       if (manual) setUpd('새 데이터가 있는지 확인하는 중…');
-      const ver = await latestVer(region);
-      if (ver.timestamp <= cur.meta.ver.timestamp) { setUpd(manual ? '이미 최신 데이터입니다.' : ''); return; }
+      const ver = await latestVer(region, msg => { if (manual) setUpd(msg); });
+      if (ver.timestamp <= cur.meta.ver.timestamp) { updating.current = false; setUpd(manual ? '이미 최신 데이터입니다.' : ''); return; }
     } catch {
+      updating.current = false;
       setUpd(manual ? '확인하지 못했습니다. 인터넷 연결을 확인하세요.' : '');
       return;
     }
-    updating.current = true;
     setUpd('새 게임 데이터를 받는 중…');
     const w = new UpdateWorker();
     w.onmessage = async (ev) => {
