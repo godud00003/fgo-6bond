@@ -523,7 +523,30 @@ export function toQuestData(raw: any, names: Record<string, string>, title?: str
   };
 }
 
+import mirror from './questMirror.ts';
+
+let archive: Promise<Record<string, QuestData>> | undefined;
+async function unpackArchive(): Promise<Record<string, QuestData>> {
+  const { default: packed } = await import('./questArchive.ts');
+  const bytes = Uint8Array.from(atob(packed), c => c.charCodeAt(0));
+  return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+}
+
 export async function fetchQuest(id: number, phase: number, names: Record<string, string>, title?: string, servants?: Servant[], retry: (message: string) => void = () => {}): Promise<QuestData> {
-  const raw = await download(`nice/JP/quest/${id}/${phase}`, retry);
+  const key = id + '_' + phase;
+  const bundled = (mirror as unknown as Record<string, QuestData>)[key];
+  if (bundled) return { ...structuredClone(bundled), name: title || bundled.name };
+  let raw;
+  try {
+    raw = await download(`nice/JP/quest/${id}/${phase}`, retry);
+  } catch (error) {
+    const backup = await (archive ??= unpackArchive()).catch(() => { archive = undefined; return undefined; });
+    const saved = backup?.[key];
+    if (!saved) throw error;
+    const q = structuredClone(saved);
+    q.name = title || q.name;
+    q.warnings.unshift('Atlas 연결 실패로 저장된 적 구성을 사용합니다. 최신 변경 사항과 전투 AI 기믹이 반영되지 않을 수 있습니다.');
+    return q;
+  }
   return localizeNpc(toQuestData(raw, names, title, servants, await fetchAis(raw)));
 }
